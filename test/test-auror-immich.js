@@ -12,11 +12,13 @@ var immich = require('../server/lib/auror-immich');
 
 var KEY = 'Zk1u7Pq0rS3tUv5wXy7zAb9cDe1fGh3iJk5lMn7oPq';
 var A1 = '11111111-1111-4111-8111-111111111111', A2 = '22222222-2222-4222-8222-222222222222';
+// A3 is not on the stand-in; A4 spans three months on Immich 1's timeline; A5 never answers.
+var A3 = '33333333-3333-4333-8333-333333333333', A4 = '44444444-4444-4444-8444-444444444444', A5 = '55555555-5555-4555-8555-555555555555';
 var P1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', P2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', V1 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 var dir = path.join(os.tmpdir(), 'auror-immich-' + process.pid);
 fs.mkdirSync(dir);
 
-var asked = [], old = false, noMemories = false, randomAsked = null;
+var asked = [], old = false, noMemories = false, randomAsked = null, picturesRefused = false, memoriesDown = false;
 var stand = http.createServer(function (req, res) {
   asked.push(req.method + ' ' + req.url + (req.headers.range ? ' ' + req.headers.range : ''));
   function json(code, body) { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); }
@@ -30,7 +32,21 @@ var stand = http.createServer(function (req, res) {
     ]);
   }
   if (u === '/api/users/me') return json(200, { name: 'Marco' });
+  // A key with album.read alone: the albums, and no picture.
+  if (picturesRefused && /^\/api\/assets\/[^\/]+\/thumbnail/.test(u)) return json(403, { message: 'Missing required permission: asset.view' });
+  if (u === '/api/albums/' + A4) return json(200, { id: A4, albumName: 'Anni', order: 'desc' });
+  if (u === '/api/albums/' + A5) return;
+  if (u === '/api/timeline/buckets?albumId=' + A4 + '&order=desc') return json(400, { message: 'size is required' });
+  if (u === '/api/timeline/buckets?albumId=' + A4 + '&order=desc&size=MONTH') {
+    return json(200, [{ timeBucket: '2026-03-01' }, { timeBucket: '2026-02-01' }, { timeBucket: '2026-01-01' }]);
+  }
+  var month = /^\/api\/timeline\/bucket\?albumId=44444444-4444-4444-8444-444444444444&order=desc&size=MONTH&timeBucket=2026-0(\d)-01$/.exec(u);
+  if (month) {
+    if (month[1] === '2') return json(500, { message: 'oops' });
+    return json(200, [{ id: month[1] === '3' ? P1 : P2, type: 'IMAGE', localDateTime: '2026-0' + month[1] + '-05T10:00:00.000Z' }]);
+  }
   if (/^\/api\/memories\?for=2026-10-27&type=on_this_day$/.test(u)) {
+    if (memoriesDown) return json(503, { message: 'starting' });
     if (noMemories) return json(403, { message: 'Missing required permission: memory.read' });
     return json(200, [
       { type: 'on_this_day', data: { year: 2023 }, assets: [{ id: P1, type: 'IMAGE', exifInfo: { city: 'Garda' } }] },
@@ -220,6 +236,73 @@ step('the screen saver: the library at random, or the album chosen, photos only'
           done();
         });
       });
+    });
+  });
+});
+
+step('a key that shows no picture is not linked, and Node\'s errors are said in words', function (done) {
+  picturesRefused = true;
+  var code = /c=([0-9a-f]+)/.exec(immich.pair('http://tv:8080').url)[1];
+  immich.link({ c: code, server: server, key: KEY }, function (r) {
+    picturesRefused = false;
+    assert.strictEqual(r.ok, false);
+    assert.ok(/no picture/.test(r.error), r.error);
+    immich.link({ c: code, server: 'http://127.0.0.1:1', key: KEY }, function (r2) {
+      assert.ok(/refused the connection/.test(r2.error), r2.error);
+      assert.ok(!/ECONNREFUSED|127\.0\.0\.1/.test(r2.error), 'not Node\'s own words');
+      done();
+    });
+  });
+});
+
+step('Immich 1\'s timeline by month, a few at a time: a month that fails is left out, not the album', function (done) {
+  immich.album(A4, function (r) {
+    assert.ok(r.ok, r.error);
+    assert.deepEqual(r.assets.map(function (a) { return a.id; }), [P1, P2], 'March then January, February left out');
+    assert.ok(asked.indexOf('GET /api/timeline/buckets?albumId=' + A4 + '&order=desc&size=MONTH') !== -1, 'asked again by month after the 400');
+    done();
+  });
+});
+
+step('an album gone from Immich: missing, and the screen saver shows the library meanwhile', function (done) {
+  immich.album(A3, function (r) {
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(r.missing, true);
+    immich.setSaverAlbum(A3, function () {
+      immich.saverPhotos(function (s) {
+        assert.ok(s.ok, s.error);
+        assert.deepEqual(s.items, [{ id: P1, date: '2024-05-01', place: 'Verona' }], 'the library at random');
+        assert.strictEqual(immich.status().saverAlbumMissing, true, 'and the settings can say so');
+        immich.setSaverAlbum(null, function (st) {
+          assert.strictEqual(st.saverAlbumMissing, false);
+          done();
+        });
+      });
+    });
+  });
+});
+
+step('an Immich that does not answer in time says so', function (done) {
+  immich.init(dir, null, 100);
+  immich.album(A5, function (r) {
+    immich.init(dir);
+    assert.strictEqual(r.ok, false);
+    assert.ok(/in time/.test(r.error), r.error);
+    assert.ok(!r.missing, 'not taken as gone');
+    done();
+  });
+});
+
+step('memories not answered are asked again, not kept for half an hour', function (done) {
+  noMemories = false;
+  memoriesDown = true;
+  immich.init(dir);
+  immich.memories('2026-10-27', function (r) {
+    assert.strictEqual(r.ok, false, 'not a success the view keeps');
+    memoriesDown = false;
+    immich.memories('2026-10-27', function (r2) {
+      assert.ok(r2.ok && r2.memories.length === 2, 'asked again at once');
+      done();
     });
   });
 });

@@ -3109,10 +3109,13 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
           if (photosOn) {
             var albums = settings.immichAlbums || [], chosen = null;
             albums.forEach(function (a) { if (a.id === im.saverAlbum) chosen = a; });
+            // An album chosen and gone from Immich shows the library meanwhile; one not listed yet waits for the list.
+            var albumGone = im.saverAlbum && !chosen && (im.saverAlbumMissing || settings.immichAlbums);
             rows.push({
               kind: 'cycle', label: t('home.set.saverAlbum', 'Screen saver album'),
               help: t('home.set.saverAlbumHelp', 'Or the whole library, at random'),
-              value: chosen ? chosen.name : t('home.set.saverLibrary', 'Whole library'),
+              value: chosen ? chosen.name : albumGone ? t('home.set.saverAlbumGone', 'Album not found: the whole library meanwhile')
+                : im.saverAlbum ? '…' : t('home.set.saverLibrary', 'Whole library'),
               act: function () {
                 var ids = [null].concat(albums.map(function (a) { return a.id; }));
                 setSaverAlbum(ids[(ids.indexOf(chosen ? chosen.id : null) + 1) % ids.length]);
@@ -4999,6 +5002,16 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       return showInfo();
     }
     stopSlide();
+    // A video that cannot play says so, and one that has ended can be played again.
+    if (!v.aurorHooked) {
+      v.aurorHooked = true;
+      v.addEventListener('error', function () {
+        if (!photos.playing) return;
+        stopVideo();
+        toast(t('home.immich.videoFailed', 'That video does not play here'), t('home.immich.videoFailedSub', 'Immich did not send it, or the TV cannot play its format'));
+      });
+      v.addEventListener('ended', function () { stopVideo(); showInfo(); });
+    }
     photos.playing = true;
     v.src = '/api/home/immich/video?id=' + encodeURIComponent(a.id);
     v.play();

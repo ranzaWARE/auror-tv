@@ -187,7 +187,7 @@ After 30 minutes of any screen saver, AUROR switches the TV off as by the remote
 
 ### AUROR · Immich
 
-An option of AUROR's in Glasshouse Home's **Settings › Look** once [Immich](home.md#immich) is linked: photos from an album chosen there, or from the whole library at random, one at a time, crossfading every half minute and drawing slowly nearer, with the time and the photo's date and place in the lower corners, dimmed unless set bright. Glasshouse's server lists the photos and passes them on with Immich's key added; while Immich is not linked or not answering, it shows the time alone.
+An option of AUROR's in Glasshouse Home's **Settings › Look** once [Immich](home.md#immich) is linked: photos from an album chosen there, or from the whole library at random, one at a time, crossfading every half minute and drawing slowly nearer, with the time and the photo's date and place in the lower corners, dimmed unless set bright. Glasshouse's server lists the photos and passes them on with Immich's key added; while Immich is not linked or not answering, or until a first photo shows, it shows the time alone, large and wandering. Each start begins somewhere else in the hour's order. An album gone from Immich gives way to the library at random, and **Screen saver album** says so.
 
 ## Community screen savers
 
