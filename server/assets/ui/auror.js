@@ -95,6 +95,16 @@ function renderAuror() {
         : ssh.writable === false ? ' · ' + t('common.controlsOff', 'Controls are disabled in config.json.') : '');
   aurorOnOff('auror-ssh', !!(ssh && ssh.enabled), aurorState.busy === 'ssh', !!(ssh && ssh.writable === false));
 
+  // AUROR's own automatic installs, which the Server tab's daily check does not switch.
+  const up = (homeCat && homeCat.update) || null;
+  q('auror-update-state').textContent = !up ? '—' : [
+    up.auto ? t('auror.autoUpdateOn', 'AUROR’s releases go in on their own, with the TV off or between 03:00 and 05:00. Check for updates daily, in the Server tab, only looks for them.')
+      : t('auror.autoUpdateOff', 'Off: a release goes in only with Install in the Server tab, or Update now in Home’s settings on the TV.'),
+    up.skipped ? t('auror.autoUpdateSkipped', 'v{version} was rolled back, so it goes in again only by hand; a newer one goes in on its own.', { version: up.skipped }) : '',
+    up.error ? t('auror.autoUpdateFailed', 'The last try did not go in: {error}', { error: up.error }) : ''
+  ].filter(Boolean).join(' ');
+  aurorOnOff('auror-update', !!(up && up.auto), aurorState.busy === 'update', !up);
+
   const wake = aurorState.wake;
   q('auror-wake-state').textContent = wake && wake.configured
     ? t('auror.wakeSet', 'Opening Steam Link on Glasshouse Home first wakes {mac}. The computer needs Wake-on-LAN on, and a cable to the network.', { mac: wake.mac })
@@ -105,6 +115,19 @@ function renderAuror() {
   const send = q('auror-wake-send');
   send.textContent = aurorState.wakeSent ? t('auror.wakeSent', 'Sent') : t('auror.wakeSend', 'Wake now');
   send.disabled = !(wake && wake.configured) || aurorState.busy === 'wake';
+}
+
+async function aurorAutoUpdate() {
+  const up = homeCat && homeCat.update;
+  if (!up || aurorState.busy) return;
+  aurorState.busy = 'update';
+  renderAuror();
+  try {
+    const r = await homePost('/api/home/autoupdate', { auto: !up.auto });
+    if (r.update) homeCat.update = r.update;
+  } catch (e) { showErr(e.message); }
+  aurorState.busy = '';
+  renderAuror();
 }
 
 async function aurorSaveWake() {

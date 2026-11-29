@@ -170,6 +170,11 @@ waitFor('the server and its heartbeat', function () { return alive(serverPid()) 
 
                 // 4b. A third restart inside ten minutes gives LG's Home its
                 // place back, as Glasshouse Home's page would wait on black
+                // An update just installed kept the files it replaced in
+                // .previous: the version that would not stay up is replaced by it.
+                var prev = path.join(dir, '.previous');
+                fs.mkdirSync(prev);
+                fs.writeFileSync(path.join(prev, 'tvweb.js'), "var TVWEB_VERSION = '0.0.1';\n" + read(APP));
                 var third = serverPid();
                 if (!alive(third)) return finish(1, 'no server to kill, the pid file read ' + third);
                 process.kill(third, 'SIGKILL');
@@ -177,7 +182,10 @@ waitFor('the server and its heartbeat', function () { return alive(serverPid()) 
                   return /3 restarts in 600s - LG's Home given back/.test(read(RESTARTS)) && fs.existsSync(path.join(dir, 'released')) &&
                     serverPid() !== third && alive(serverPid());
                 }, 20000, function () {
-                console.log('  ✓ a third restart in ten minutes gives LG\'s Home its place back, and the server still starts');
+                if (!/v0\.0\.1 put back from \.previous/.test(read(RESTARTS)) || read(APP).indexOf("var TVWEB_VERSION = '0.0.1'") !== 0 || fs.existsSync(prev)) {
+                  return finish(1, 'the update\'s .previous was not put back once:\n' + read(RESTARTS));
+                }
+                console.log('  ✓ a third restart in ten minutes gives LG\'s Home its place back, puts a fresh update\'s .previous back, and the server still starts');
 
                 // 5. A second watchdog, as two starts at one moment leave, is
                 // cleared by a restart, and a start beside one adds none

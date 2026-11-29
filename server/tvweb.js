@@ -2728,9 +2728,14 @@ if (!CLI_MODE) {
   // AUROR: the song's beat for Mimus in its screen saver, heard from the audio output (lib/auror-beat).
   if (glasshouseHome) aurorBeat.init({ home: glasshouseHome, screensavers: screensavers, webosVersion: telemetry.detectWebosVersion() });
   // AUROR: its own releases, installed with the TV off or at night (lib/auror-autoupdate).
-  require('./lib/auror-autoupdate').start({
+  var aurorAutoUpdate = require('./lib/auror-autoupdate');
+  aurorAutoUpdate.start({
     updater: updater, config: CONFIG, control: doControl, writeSettings: routes.writeSettings,
+    version: TVWEB_VERSION, stateFile: path.join(__dirname, 'auror-update.json'),
     tvOff: function () { var p = liveState.state.snapshot().power; return !!p && p.systemOn === false; }
+  });
+  liveState.state.onChange(function (ev) {
+    if (ev.group === 'power' && ev.key === 'systemOn' && typeof ev.value === 'boolean') aurorAutoUpdate.powerChanged(ev.value);
   });
 }
 

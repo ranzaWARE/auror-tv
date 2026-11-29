@@ -222,6 +222,27 @@ release_home() {
   "$NODE" "$(dirname "$SELF")/lib/home-takeover.js" --release >/dev/null 2>&1
 }
 
+# An update that will not stay up, within PREV_WINDOW seconds of it: the files
+# it replaced, which it kept in .previous, are put back once, so the TV is not
+# left without a server until someone logs in. Each is copied beside its place
+# and renamed in, never written over, as BusyBox's shell reads this very script
+# as it runs it.
+PREV_WINDOW=${TVWEB_PREV_WINDOW:-3600}
+restore_previous() {
+  base=$(dirname "$APP")
+  prev="$base/.previous"
+  [ -f "$prev/tvweb.js" ] || return 0
+  [ $(( $(date +%s) - $(date -r "$prev" +%s 2>/dev/null || echo 0) )) -le "$PREV_WINDOW" ] || return 0
+  ( cd "$prev" && find . -type f ) | while read -r f; do
+    case "$f" in ./50-tvweb.sh) continue ;; esac
+    mkdir -p "$base/$(dirname "$f")"
+    cp "$prev/$f" "$base/$f.restore" && mv -f "$base/$f.restore" "$base/$f"
+  done
+  chmod +x "$base/tvwebctl" 2>/dev/null
+  rm -rf "$prev"
+  echo "$(date): the update would not stay up - v$(sed -n "s/^var TVWEB_VERSION = '\([^']*\)';.*/\1/p" "$APP") put back from .previous" >> "$RESTARTS"
+}
+
 # A server restarted this many times in RESTART_WINDOW seconds is not coming
 # back soon: Glasshouse Home's page would wait on black, so LG's Home gets its
 # place back until a server stays up.
@@ -238,8 +259,10 @@ counted_restart() {
   restarts=$(( restarts + 1 ))
   [ "$restarts" -lt "$RESTART_LIMIT" ] && return
   # Each restart past the limit too: a server that started has taken it again.
-  [ "$restarts" -eq "$RESTART_LIMIT" ] &&
+  if [ "$restarts" -eq "$RESTART_LIMIT" ]; then
     echo "$(date): $restarts restarts in ${RESTART_WINDOW}s - LG's Home given back its place" >> "$RESTARTS"
+    restore_previous
+  fi
   release_home
 }
 

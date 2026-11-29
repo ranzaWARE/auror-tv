@@ -2082,7 +2082,7 @@
   <!-- AUROR's own on Glasshouse Home, as its settings on the TV have them (assets/ui/auror.js) -->
   <div id="auror-sec">
   <div class="pv-g" translate="no">AUROR</div>
-  <div class="sub" data-t="auror.desc">What Glasshouse Home’s settings on the TV change, from here: the greeting, the sleep timer, the photos behind Home, Immich, Home Assistant and SSH; and the computer Steam Link wakes.</div>
+  <div class="sub" data-t="auror.desc">What Glasshouse Home’s settings on the TV change, from here: the greeting, the sleep timer, the photos behind Home, Immich, Home Assistant, SSH and automatic updates; and the computer Steam Link wakes.</div>
   <div class="prot-table">
     <div class="prot-row">
       <div class="prot-main">
@@ -2162,6 +2162,13 @@
         <div class="prot-desc" id="auror-ssh-state">&mdash;</div>
       </div>
       <div class="prot-status"><button type="button" class="pill idle" id="auror-ssh" onclick="aurorSsh()">&mdash;</button></div>
+    </div>
+    <div class="prot-row">
+      <div class="prot-main">
+        <div class="prot-title" data-t="auror.autoUpdate">Automatic updates</div>
+        <div class="prot-desc" id="auror-update-state">&mdash;</div>
+      </div>
+      <div class="prot-status"><button type="button" class="pill idle" id="auror-update" onclick="aurorAutoUpdate()">&mdash;</button></div>
     </div>
     <div class="prot-row">
       <div class="prot-main">

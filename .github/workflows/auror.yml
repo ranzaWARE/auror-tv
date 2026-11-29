@@ -102,6 +102,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.AUROR_TOKEN || github.token }}
           VERSION: ${{ steps.version.outputs.version }}
+        # One call, the files with it: a release out before its package would
+        # be one every TV fails to install for 12 h (#60).
         run: |
-          gh release create "v$VERSION" --target "$(git rev-parse HEAD)" --title "AUROR v$VERSION" --notes-file dist/notes.md
-          gh release upload "v$VERSION" dist/*.ipk dist/*.manifest.json --clobber
+          gh release create "v$VERSION" dist/*.ipk dist/*.manifest.json --target "$(git rev-parse HEAD)" --title "AUROR v$VERSION" --notes-file dist/notes.md
