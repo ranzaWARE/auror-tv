@@ -105,12 +105,12 @@ WebOSWindow {
         x: (win.width - width) / 2 + win.driftX
         y: (win.height - height) / 2 + win.driftY
 
-        // 128 x 98, drawn three times over with its pixels kept square.
+        // At the GIF's own size: 8 px a cell, the dark line round each cell drawn in it.
         AnimatedImage {
             id: mimus
             x: (pair.width - width) / 2
-            width: sourceSize.width * 3
-            height: sourceSize.height * 3
+            width: sourceSize.width
+            height: sourceSize.height
             smooth: false
             source: "mimus-" + (win.music && win.scene >= 0 ? win.scenes[win.scene] : "sleep") + (win.season ? "-" + win.season : "") + "-dark.gif"
             visible: win.mascots
