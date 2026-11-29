@@ -2554,6 +2554,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
             kind: jf.state === 'resume' ? t('home.jf.resume', 'Jellyfin · Continue watching') : t('home.jf.latest', 'Jellyfin · Recently added') };
         }
         if (jf && jf.state === 'offline') return brandShelf(it, '', t('home.jf.offline', 'Server not reachable · Press OK to open the app'));
+        if (jf && jf.state === 'refused') return brandShelf(it, '', t('home.jf.refused', 'Jellyfin no longer accepts the key · Link it again in Settings, Jellyfin'));
         if (jf && jf.state === 'empty') return brandShelf(it, '', t('home.jf.empty', 'Nothing new on the server · Press OK to open'));
       }
       // Immich: this day in years past, from its memories, else its name.
@@ -2579,7 +2580,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
         if (readings.length) return { mode: 'stats', kind: hs.place ? t('home.ha.shelf', 'Home Assistant · {place}', { place: hs.place }) : 'Home Assistant', list: readings };
       }
       if (it.id === DASHBOARD_APP && shelfOn('glasshouse') && shelfData.stats) {
-        return { mode: 'stats', kind: t('home.stats.title', 'Glasshouse · The TV now'), stats: shelfData.stats };
+        return { mode: 'stats', kind: t('home.stats.title', 'AUROR · The TV now'), stats: shelfData.stats };
       }
       var lastApp = layout.showLastOn !== false && lastOn.kind === 'app' && lastOn.appId === it.id;
       return brandShelf(it, lastApp ? t('home.now.lastOpened', 'Last opened') : '', open);
@@ -2621,7 +2622,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     // More apps: what is in it, in AUROR's colours.
     if (it.folder) {
       return { mode: 'brand', theme: themeName, kind: kind, name: it.title, hint: hint, file: null, icon: null,
-        about: t('home.folder.about', '{n} apps kept off the row, all a press of OK away.', { n: it.folder.length }),
+        about: it.folder.length === 1 ? t('home.folder.aboutOne', '1 app kept off the row, a press of OK away.')
+          : t('home.folder.about', '{n} apps kept off the row, all a press of OK away.', { n: it.folder.length }),
         glow: ['#F5A000', '#7A4B8F'], initial: String(it.folder.length) };
     }
     var file = brandFile(it);
@@ -2674,7 +2676,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
         (value === null ? '' : '<small>' + esc(unit) + '</small>') + '</div></div>';
     }
     return stat(t('home.stats.soc', 'SoC'), st.temp, ' °C') + stat(t('home.stats.cpu', 'CPU'), st.cpu, ' %') +
-      stat(t('home.stats.memory', 'Memory'), st.mem, ' %') + stat(t('home.stats.wifi', 'Wi-Fi'), st.wifi, ' dBm');
+      // No Wi-Fi reading on a cable: left out, not a dash for good.
+      stat(t('home.stats.memory', 'Memory'), st.mem, ' %') + (st.wifi === null ? '' : stat(t('home.stats.wifi', 'Wi-Fi'), st.wifi, ' dBm'));
   }
 
   // The guide open: the programme in focus, its time and what it is about, where Glasshouse's strip has them.
@@ -2734,8 +2737,14 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     shelfRest = setTimeout(loadShelfData, SHELF_REST_MS);
   }
 
+  // AUROR: nothing asked for while Home is hidden behind an app; it asks again as it comes back.
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) return;
+    clearTimeout(shelfRest);
+    loadShelfData();
+  });
   function loadShelfData() {
-    if (!data || !layout || state.top >= 0 || state.bar >= 0 || settings.open) return;
+    if (!data || !layout || document.hidden || state.top >= 0 || state.bar >= 0 || settings.open) return;
     var kind = rowKey(), it = items(kind)[colOf(kind)];
     if (!it || kind !== 'app') return;
     var now = Date.now();
@@ -2777,6 +2786,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
         renderShelf();
       });
       // Readings move on while the focus stays.
+      clearTimeout(shelfRest);
       shelfRest = setTimeout(loadShelfData, STATS_TTL_MS);
     }
   }
@@ -2867,7 +2877,9 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     themeName = cur.name;
     stageClass();
     renderShelf();
-
+    // A mascot crossing now takes the new theme's colours.
+    var crossing = $('mascot').firstChild;
+    if (crossing && crossing.src) crossing.src = crossing.src.replace(/-(dark|light)\.gif$/, '-' + themeName + '.gif');
   }
 
   function saveThemeOverride(o) {
@@ -3084,10 +3096,10 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       var saverOn = !!(saver && (saver.mode === 'auror' || saver.mode === 'auror-immich'));
       var photosOn = !!(saver && saver.mode === 'auror-immich'), im = data.immich || {};
       var rows = [{
-        kind: 'text', label: t('home.set.name', 'Your name'), help: t('home.set.nameHelp', 'For the greeting over the Top Shelf. OK, then the TV’s keyboard'),
+        kind: 'text', label: t('home.set.name', 'Your name'), help: t('home.set.nameHelp', 'For the greeting at the top left. OK, then the TV’s keyboard'),
         value: lk.name || '—', act: startNameEdit
       }, {
-        kind: 'cycle', label: t('home.set.theme', 'Theme'), help: t('home.set.themeHelp', 'The button on Home changes it until the next switch'),
+        kind: 'cycle', label: t('home.set.theme', 'Theme'), help: t('home.set.themeHelp', 'The button on Home changes it until the next sunrise or sunset, or 06:00 or 17:00 with no place set for the weather'),
         value: themeText[lk.theme], act: function () { setLook({ theme: themes[(themes.indexOf(lk.theme) + 1) % themes.length] }); }
       }, {
         kind: 'switch', on: !hour12, label: t('home.set.clock24', '24-hour clock'), help: t('home.set.clock24Help', 'The TV’s own setting: Home, the screen savers and LG’s menus follow it'),

@@ -8,8 +8,8 @@ The **Home** tab chooses what opens when you press **Home** on the remote, descr
 
 Glasshouse Home displays a Top Shelf over up to five rows (any row with no visible items is automatically hidden; rows taller than the space under it move up beneath it to keep the focused one whole). The Top Shelf shows the focused tile, fading in as the focus moves:
 
-* **Jellyfin**: Continue watching, or Recently added when nothing is under way, or that the server is not answering. It is linked from a phone, in **Settings › Jellyfin** (below).
-* **Glasshouse**: the SoC temperature, CPU, memory in use and Wi-Fi signal, from `/api/stats`, read again every 10 s while it has the focus.
+* **Jellyfin**: Continue watching, or Recently added when nothing is under way, or that the server is not answering or no longer accepts the key. It is linked from a phone, in **Settings › Jellyfin** (below).
+* **Glasshouse**: the SoC temperature, CPU, memory in use and Wi-Fi signal (none on a cable), from `/api/stats`, read again every 10 s while it has the focus and Home is in front.
 * **An HDMI input**: the name of the device on it.
 * **Any other app**: its colours as a glow across the shelf with its symbol large and faint, its logo and name, **Last opened** over the app opened last, and for well-known apps a line saying what the app is. Jellyfin with nothing to show, and LG's Home, look the same.
 
@@ -19,7 +19,7 @@ Jellyfin's and Glasshouse's are asked for only once the focus rests on the tile.
 * **Sleep timer**: **OK** goes through 30, 60, 90 and 120 minutes, then off, and the button shows the minutes left. The timer runs in the server, so it goes on while an app is in front: a minute before, a toast says so, and the TV is then switched off as by the remote. The TV switched off in any other way cancels it.
 * **Switch off**: **OK** twice within three seconds switches the TV off; the first turns the button red and says so.
 
-At the top left a greeting changes each time Home comes back, by the time of day, with the owner's name when one is set in **Settings › Look**.
+At the top left a greeting changes each time Home comes back, by the time of day, with the owner's name when one is set in **Settings › Look**, on two lines where it needs them. Mimus or Quetza crossing Home when the theme changes take its colours at once.
 
 The theme is light from sunrise to sunset at the place set for the [weather badge](#weather-badge) from the internet, worked out on the TV for each day, and from 06:00 to 17:00 where no place is set. Switching it by hand holds until the next of those changes. Against burn-in, the whole page wanders a few pixels, a whole pixel every 15 seconds, so no text stays on the same pixels and no edge is drawn between two. Every few minutes Mimus runs along the bottom or Quetza flies across the top. In December, round New Year and at Halloween Mimus runs in the season's hat, as in the [AUROR screen saver](screen-savers.md#auror).
 

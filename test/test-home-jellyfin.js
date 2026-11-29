@@ -14,10 +14,10 @@ if (!fs.existsSync(dir)) fs.mkdirSync(dir);
 var clock = 1000000;
 jf.init(dir, function () { return clock; });
 
-var fake = { users: [{ Id: 'u1', Name: 'Marco' }, { Id: 'u2', Name: 'Ospite' }], resume: [], latest: [], legacyOnly: false, hits: [] };
+var fake = { users: [{ Id: 'u1', Name: 'Marco' }, { Id: 'u2', Name: 'Ospite' }], resume: [], latest: [], legacyOnly: false, hits: [], revoked: false };
 var server = http.createServer(function (req, res) {
   fake.hits.push(req.url);
-  if (req.headers.authorization !== 'MediaBrowser Client="Glasshouse", Device="LG TV", DeviceId="glasshouse-home", Version="1", Token="' + KEY + '"') {
+  if (fake.revoked || req.headers.authorization !== 'MediaBrowser Client="Glasshouse", Device="LG TV", DeviceId="glasshouse-home", Version="1", Token="' + KEY + '"') {
     res.writeHead(401); return res.end();
   }
   function json(o) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); }
@@ -151,6 +151,17 @@ step('pictures are proxied with the key, and only well-formed ones', function (d
     done();
   });
   jf.image({ id: '0123456789abcdef0123456789abcdef', type: 'Primary', tag: 'p1' }, pass);
+});
+
+step('a key the server no longer takes is told apart from a server that does not answer', function (done) {
+  fake.revoked = true;
+  clock += 61000;
+  jf.shelf(function (r) {
+    assert.strictEqual(r.state, 'refused');
+    fake.revoked = false;
+    clock += 61000;
+    done();
+  });
 });
 
 step('a server that does not answer is offline, and unlinking forgets it', function (done) {
