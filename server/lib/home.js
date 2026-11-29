@@ -4457,7 +4457,7 @@ function init(opts) {
   saverIdleMs = null;
   saverTimerReadAt = 0;
   wallpapers.init(stateDir);
-  gallery.init({ stateDir: stateDir, now: opts.now });
+  gallery.init({ stateDir: stateDir, now: opts.now, moving: function () { return readConfig().wallAnim !== 'off'; } });
   immich.init(stateDir, opts.now);
   jellyfin.init(stateDir, opts.now);
   bootwake.init({ copyFile: path.join(stateDir, 'bootd-wake.json'), lgConf: opts.bootdConf, ownConf: opts.bootdOwnConf });

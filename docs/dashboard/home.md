@@ -227,9 +227,9 @@ This is separate from the [MQTT bridge](../HOME-ASSISTANT.md), which puts the TV
 
 ## Backgrounds
 
-AUROR's own backgrounds are photos put on the TV from a browser on the same network. **Settings › Backgrounds** on the TV shows a QR code and its address: the page they open lists the photos on the TV and adds more, any number at once. Each is cut to the TV's 16:9 in the middle and shrunk to 1920 × 1080 at most by the browser before it is sent; the server takes only JPEGs it can check, up to 5 MB, and keeps 60 at most in `/var/lib/tvweb/auror-photos`. The page's code stays good while it is used and for half an hour after.
+AUROR's own backgrounds are photos put on the TV from a browser on the same network. **Settings › Backgrounds** on the TV shows a QR code and its address: the page they open lists the photos on the TV and adds more, any number at once. Each is shrunk to 1920 × 1080 at most by the browser before it is sent: a landscape photo cut to the TV's 16:9 in the middle, and one standing up or near square kept whole over a blurred, darkened copy of itself; the server takes only JPEGs it can check, up to 5 MB, and keeps 60 at most in `/var/lib/tvweb/auror-photos`. The page says when the TV is full, or busy with another photo, and how many of a batch went in. The page's code stays good while it is used and for half an hour after.
 
-On the TV or on that page, **Background** is **No photo** (Glasshouse's wallpapers, below), **One photo**, the one picked, or **All, in turn**, the next every 5, 15, 30, 60 or 180 minutes. A photo stands in for every time of day's wallpaper, dimmed as they are, with the Top Shelf letting it through. The choice is kept in `/var/lib/tvweb/auror-photos.json`.
+On the TV or on that page, **Background** is **No photo** (Glasshouse's wallpapers, below), **One photo**, the one picked, or **All, in turn**, the next every 5, 15, 30, 60 or 180 minutes. A photo stands in for every time of day's wallpaper, dimmed as they are, with the Top Shelf letting it through; a moving background (below) draws over it, which **Settings › Backgrounds**, the page and the dashboard's AUROR section say. In turn, a photo added or removed leaves the one on screen there. The choice, and the photo the turn runs from, are kept in `/var/lib/tvweb/auror-photos.json`.
 
 ## Background
 

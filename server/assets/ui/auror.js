@@ -51,8 +51,11 @@ function renderAuror() {
 
   const g = aurorState.gallery;
   const modes = { off: t('auror.photosOff', 'no photo, Glasshouse’s wallpapers'), one: t('auror.photosOne', 'one photo'), rotate: t('auror.photosRotate', 'all, in turn') };
+  // While a photo is chosen, Glasshouse's own backgrounds on this tab are not what Home shows; a moving one covers the photo.
   q('auror-photos-state').textContent = g
-    ? t('auror.photosState', '{n} of {max} photos on the TV · behind Home: {mode}', { n: g.count, max: g.max, mode: modes[g.mode] || g.mode })
+    ? t('auror.photosState', '{n} of {max} photos on the TV · behind Home: {mode}', { n: g.count, max: g.max, mode: modes[g.mode] || g.mode }) +
+      (g.hidden ? ' · ' + t('auror.photosHidden', 'covered by the moving background, which is on')
+        : g.shown ? ' · ' + t('auror.photosOverWall', 'in place of the Background set further down this tab') : '')
     : '—';
 
   const im = (homeCat && homeCat.immich) || { configured: false };
