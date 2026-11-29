@@ -41,8 +41,30 @@ var compat = require('./compat');
 var recent = require('./home-recent');
 var use = require('./home-use');
 var recentApps = require('./home-recent-apps');
-// AUROR's search: Jellyfin and where to watch in Italy, not LG's (lib/home-search).
-var search = require('./auror-search');
+/*
+ * AUROR's search, Jellyfin and where to watch in Italy (lib/auror-search),
+ * or LG's (lib/home-search), as Settings, Search chooses (look.searchFrom).
+ * The same calls on both; TMDB's linking is AUROR's search's alone.
+ */
+var aurorSearch = require('./auror-search');
+var lgSearch = require('./home-search');
+function searchFrom() { return readConfig().look.searchFrom === 'lg' ? lgSearch : aurorSearch; }
+var search = {
+  find: function (query, cb) {
+    var from = searchFrom();
+    from.find(query, function (r) {
+      if (r && from === lgSearch) r.from = 'lg';
+      cb(r);
+    });
+  },
+  open: function (body, cb) { searchFrom().open(body, cb); },
+  blocked: function () { return searchFrom().blocked(); },
+  status: aurorSearch.status,
+  pair: aurorSearch.pair,
+  codeValid: aurorSearch.codeValid,
+  link: aurorSearch.link,
+  forget: aurorSearch.forget
+};
 // AUROR's photos from a phone, in place of the wallpapers when chosen.
 var gallery = require('./auror-gallery');
 // Immich's albums, behind a tile in the Apps row once it is linked.
@@ -706,6 +728,8 @@ function normaliseLook(raw) {
   if (typeof raw.saverBright === 'boolean') d.saverBright = raw.saverBright;
   // AUROR: the view's Continue watching row, from Jellyfin, off only when false.
   if (raw.jfRow === false) d.jfRow = false;
+  // AUROR: LG's search in place of AUROR's, only when chosen.
+  if (raw.searchFrom === 'lg') d.searchFrom = 'lg';
   // AUROR: minutes of screen saver before the TV is switched off, 0 for never.
   if (SAVER_OFF_STEPS.indexOf(raw.saverOff) !== -1) d.saverOff = raw.saverOff;
   // AUROR: the owner's name for the greeting on the Top Shelf.
@@ -1210,7 +1234,7 @@ function setLook(body, cb) {
   var c = readConfig();
   if (!body || typeof body !== 'object') return cb({ ok: false, error: 'look expected' });
   var merged = JSON.parse(JSON.stringify(c.look));
-  ['theme', 'mascots', 'followBeat', 'beatOffsetMs', 'saverBright', 'saverOff', 'name', 'jfRow'].forEach(function (k) { if (body[k] !== undefined) merged[k] = body[k]; });
+  ['theme', 'mascots', 'followBeat', 'beatOffsetMs', 'saverBright', 'saverOff', 'name', 'jfRow', 'searchFrom'].forEach(function (k) { if (body[k] !== undefined) merged[k] = body[k]; });
   if (body.shelf && typeof body.shelf === 'object') {
     for (var k in merged.shelf) if (body.shelf[k] !== undefined) merged.shelf[k] = body.shelf[k];
   }
@@ -4465,8 +4489,11 @@ function init(opts) {
   use.init(stateDir, opts.now);
   recentApps.init({ luna: lunaFn, excluded: function () { return readConfig().excludedRecents; } });
   recommended.init({ luna: lunaFn });
-  search.init({ stateDir: stateDir, now: opts.now, getJson: opts.getJson, jellyfin: jellyfin, apps: launchPoints, launch: launch,
+  aurorSearch.init({ stateDir: stateDir, now: opts.now, getJson: opts.getJson, jellyfin: jellyfin, apps: launchPoints, launch: launch,
     opened: function (id) { noteOpened('app', id); }, enabled: function () { return readConfig().search; } });
+  lgSearch.init({ luna: lunaFn, Subscription: opts.Subscription, apps: launchPoints,
+    opened: function (id) { noteOpened('app', id); }, enabled: function () { return readConfig().search; },
+    blockedBy: opts.blockedBy, appInfoLaunch: isStandalone });
   takeover.init({
     luna: lunaFn,
     samrescan: opts.samrescan || null,
@@ -4882,7 +4909,7 @@ module.exports = {
   recentApps: recentApps,
   // The Top Shelf's Jellyfin (lib/home-jellyfin).
   jellyfin: jellyfin,
-  // The view's search: films and series on the TV's apps (lib/home-search).
+  // The view's search: AUROR's or LG's, as chosen (above).
   search: search,
   // AUROR's backgrounds (lib/auror-gallery).
   gallery: gallery,

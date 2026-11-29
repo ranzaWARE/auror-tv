@@ -16,8 +16,9 @@
  * lib/fetch's curl or wget, whose certificates are the TV's own and newer
  * than node 0.12's.
  *
- * The same calls as lib/home-search, which this stands in for: find, open,
- * blocked (never: LG is not asked).
+ * The same calls as lib/home-search, LG's search, which Settings, Search
+ * can choose in its place (lib/home): find, open, blocked (never: LG is not
+ * asked).
  *
  * Strict ES5: runs on node 0.12.
  */

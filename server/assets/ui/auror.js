@@ -55,6 +55,11 @@ function renderAuror() {
     ? t('auror.photosState', '{n} of {max} photos on the TV · behind Home: {mode}', { n: g.count, max: g.max, mode: modes[g.mode] || g.mode })
     : '—';
 
+  // Search's privacy note on the Home tab, for the search chosen in Home's settings (AUROR's or LG's).
+  const lgSearch = !!(homeCat && homeCat.layout && homeCat.layout.look && homeCat.layout.look.searchFrom === 'lg');
+  q('home-search-privacy').hidden = lgSearch;
+  q('home-search-privacy-lg').hidden = !lgSearch;
+
   const im = (homeCat && homeCat.immich) || { configured: false };
   q('auror-immich-state').textContent = im.configured
     ? t('auror.immichLinked', 'Linked to {server}', { server: im.server }) + (im.user ? ' · ' + im.user : '')
