@@ -224,6 +224,21 @@ step('the screen saver: the library at random, or the album chosen, photos only'
   });
 });
 
+step('the code shown is kept while asked for or used, and lapses ten minutes after', function (done) {
+  var clock = 1000000;
+  immich.init(dir, function () { return clock; });
+  var url = immich.pair('http://tv:8080').url, code = /c=([0-9a-f]+)/.exec(url)[1];
+  clock += 9 * 60000;
+  assert.strictEqual(immich.pair('http://tv:8080').url, url, 'asked again, the same code');
+  clock += 9 * 60000;
+  assert.ok(immich.codeValid(code));
+  clock += 10 * 60000 + 1;
+  assert.strictEqual(immich.codeValid(code), false, 'left alone, it lapses');
+  assert.notStrictEqual(immich.pair('http://tv:8080').url, url);
+  immich.init(dir);
+  done();
+});
+
 step('unlinking removes the key', function (done) {
   immich.forget(function (r) {
     assert.strictEqual(r.configured, false);

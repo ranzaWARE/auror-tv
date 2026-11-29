@@ -143,6 +143,20 @@ step('TMDB not answering still gives the library', function (done) {
   });
 });
 
+step('the code shown is kept while asked for or used, and lapses ten minutes after', function (done) {
+  var clock = 1000000;
+  search.init({ stateDir: dir, getJson: getJson, now: function () { return clock; } });
+  var url = search.pair('http://tv:8080').url, code = /c=([0-9a-f]+)/.exec(url)[1];
+  clock += 9 * 60000;
+  assert.strictEqual(search.pair('http://tv:8080').url, url, 'asked again, the same code');
+  clock += 9 * 60000;
+  assert.ok(search.codeValid(code));
+  clock += 10 * 60000 + 1;
+  assert.strictEqual(search.codeValid(code), false, 'left alone, it lapses');
+  assert.notStrictEqual(search.pair('http://tv:8080').url, url);
+  done();
+});
+
 step('unlinking removes the key', function (done) {
   setUp();
   search.forget(function (r) {

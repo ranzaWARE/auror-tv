@@ -57,6 +57,22 @@ step('a code is needed, and lasts ten minutes', function (done) {
   });
 });
 
+step('the code shown is kept while asked for or used, and lapses ten minutes after', function (done) {
+  var url = jf.pair('http://192.168.1.50:8080').url;
+  clock += 9 * 60000;
+  assert.strictEqual(jf.pair('http://192.168.1.50:8080').url, url, 'asked again, the same code, so the QR code stays put');
+  clock += 9 * 60000;
+  assert.ok(jf.codeValid(code), 'still good 18 minutes in');
+  clock += 9 * 60000;
+  assert.ok(jf.codeValid(code), 'used, it is good for another ten');
+  clock += 10 * 60000 + 1;
+  assert.strictEqual(jf.codeValid(code), false, 'left alone, it lapses');
+  var fresh = jf.pair('http://192.168.1.50:8080').url;
+  assert.notStrictEqual(fresh, url);
+  code = /c=([0-9a-f]{16})$/.exec(fresh)[1];
+  done();
+});
+
 step('details are checked before they are kept', function (done) {
   jf.link({ c: code, server: '', key: KEY }, function (r) {
     assert.strictEqual(r.ok, false);
