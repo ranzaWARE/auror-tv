@@ -1,9 +1,10 @@
 # AUROR's releases, which the TVs install on their own
 # (server/lib/auror-autoupdate.js). Every morning Glasshouse's latest release
 # is merged into main: when it merges clean and every check passes, main
-# moves on and an AUROR release is published; when it does not, a pull request
-# is opened to merge it by hand. A push to main that changes the server gets
-# a release too. scripts/auror-release.py has the version rules.
+# moves on and an AUROR release is published; when it does not merge, or a
+# check fails on the merge, a pull request is opened to finish it by hand. A
+# push to main that changes the server gets a release too.
+# scripts/auror-release.py has the version rules.
 name: AUROR releases
 
 on:
@@ -64,6 +65,7 @@ jobs:
       # What CI runs (checks.yml and dashboards.yml), since a release goes
       # onto TVs without anyone trying it first.
       - name: checks
+        id: checks
         if: steps.version.outputs.release == 'yes'
         run: |
           ./scripts/check-es5.py
@@ -82,6 +84,29 @@ jobs:
           npm install --no-save playwright-core
           BROWSER_CHANNEL=chrome node scripts/check-dashboards.js
 
+      # The tests again on webOS 6's node (the C1's), which accepts less than
+      # the runner's; checks.yml runs the other TVs' too, but not on a merge
+      # made here. tvwebctl's suite ran above.
+      - uses: actions/setup-node@v7
+        if: steps.version.outputs.release == 'yes'
+        with:
+          node-version: '8.12'
+      - name: tests on node 8.12
+        id: node812
+        if: steps.version.outputs.release == 'yes'
+        run: node --version && TEST_SKIP=tvwebctl node test/run-all.js
+      - uses: actions/setup-node@v7
+        if: steps.version.outputs.release == 'yes'
+        with:
+          node-version: '22'
+
+      - name: pull request for a merge that failed the checks
+        if: failure() && steps.sync.outputs.sync == 'merged' && (steps.checks.outcome == 'failure' || steps.node812.outcome == 'failure')
+        env:
+          GH_TOKEN: ${{ secrets.AUROR_TOKEN || github.token }}
+          GLASSHOUSE_TAG: ${{ steps.sync.outputs.glasshouse }}
+        run: ./scripts/auror-release.py checks-failed
+
       - name: push main
         if: steps.version.outputs.release == 'yes'
         run: git push origin HEAD:main
@@ -93,9 +118,15 @@ jobs:
       # The package and its manifest, as homebrew-channel.yml attaches to a
       # release: a Homebrew Channel install updates from them. That workflow
       # does not run for a release made here, by this run's token.
+      # And the server alone, which an install without the Homebrew Channel
+      # downloads (lib/updater), not the whole repository.
       - name: package
         if: steps.version.outputs.release == 'yes'
-        run: npm install -g @webos-tools/cli@3.2.6 && python3 scripts/build-ipk.py
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          npm install -g @webos-tools/cli@3.2.6 && python3 scripts/build-ipk.py
+          git archive --format=tar.gz --prefix="auror-tv-$VERSION/" -o dist/auror-server.tar.gz HEAD server
 
       - name: publish
         if: steps.version.outputs.release == 'yes'
@@ -105,4 +136,4 @@ jobs:
         # One call, the files with it: a release out before its package would
         # be one every TV fails to install for 12 h (#60).
         run: |
-          gh release create "v$VERSION" dist/*.ipk dist/*.manifest.json --target "$(git rev-parse HEAD)" --title "AUROR v$VERSION" --notes-file dist/notes.md
+          gh release create "v$VERSION" dist/*.ipk dist/*.manifest.json dist/auror-server.tar.gz --target "$(git rev-parse HEAD)" --title "AUROR v$VERSION" --notes-file dist/notes.md

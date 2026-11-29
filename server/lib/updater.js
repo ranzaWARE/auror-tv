@@ -18,7 +18,8 @@ var UPDATE_REPO = 'ranzaWARE/auror-tv';
 // the installed version brings.
 var UPDATE_API = 'https://api.github.com/repos/' + UPDATE_REPO + '/releases?per_page=10';
 var WHATS_NEW_MAX = 5;
-var UPDATE_TARBALL = 'https://codeload.github.com/' + UPDATE_REPO + '/tar.gz/refs/tags/v';
+// AUROR: the server alone, which auror.yml attaches to each release, not the whole repository's tarball.
+var UPDATE_TARBALL = 'https://github.com/' + UPDATE_REPO + '/releases/download/v';
 // The Homebrew Channel package each release carries, and the manifest naming
 // its file and sha256 (.github/workflows/homebrew-channel.yml).
 var PACKAGE_ID = 'io.github.rorygallagher2024.lg-webos-dashboard';
@@ -423,7 +424,7 @@ function installUpdate(opts, cb) {
       try { mkdirp(stageDir); } catch (e) { return fail('could not create ' + stageDir + ': ' + e.message); }
       var gz = path.join(stageDir, 'release.tar.gz');
       console.log('update: downloading v' + ver);
-      fetch.download(UPDATE_TARBALL + ver, gz, {}, function (e2) {
+      fetch.download(UPDATE_TARBALL + ver + '/auror-server.tar.gz', gz, {}, function (e2) {
         if (e2) return fail(e2.message);
 
         var gzBuf;
