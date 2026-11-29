@@ -11,7 +11,7 @@ var KEY = '0123456789abcdef0123456789abcdef';
 var dir = fs.mkdtempSync ? fs.mkdtempSync(path.join(os.tmpdir(), 'auror-search-')) : path.join(os.tmpdir(), 'auror-search-' + process.pid);
 try { fs.mkdirSync(dir); } catch (e) {}
 
-var asked, launched, library, tmdbDown;
+var asked, launched, library, tmdbDown, tmdbRefuses, held;
 var APPS = [
   { id: 'netflix', title: 'Netflix', icon: '/x/n.png' },
   { id: 'amazon', title: 'Prime Video', icon: '' },
@@ -30,6 +30,9 @@ function getJson(url, cb) {
   asked.push(url);
   var u = url.replace('https://api.themoviedb.org/3', '');
   if (tmdbDown) return setImmediate(function () { cb(new Error('offline')); });
+  // As lib/fetch words a refusal, with the address in it.
+  if (tmdbRefuses) return setImmediate(function () { cb(new Error('api.themoviedb.org returned 401 for /3' + u)); });
+  if (held && /^\/tv\//.test(u)) return held.push(function () { cb(null, TITLES[u.split('?')[0]]); });
   assert.ok(/[?&]api_key=0123456789abcdef0123456789abcdef(&|$)/.test(u), 'the key goes with every request');
   setImmediate(function () {
     if (/^\/configuration\?/.test(u)) return cb(null, { images: {} });
@@ -44,14 +47,14 @@ function getJson(url, cb) {
 }
 var jellyfin = { search: function (q, cb) { setImmediate(function () { cb(library); }); } };
 
-function setUp() {
-  asked = []; launched = []; tmdbDown = false;
+function setUp(opts) {
+  asked = []; launched = []; tmdbDown = false; tmdbRefuses = false; held = null;
   library = [
     { title: 'Dune', kind: 'film', year: 2021, minutes: 155, genre: 'Sci-Fi', tmdb: '10', image: '/api/home/jellyfin/image?id=a' },
     { title: 'Il mio film di casa', kind: 'film', year: 2019, minutes: 90, genre: null, tmdb: null, image: null }
   ];
-  search.init({ stateDir: dir, getJson: getJson, jellyfin: jellyfin, now: Date.now,
-    apps: function (cb) { cb(APPS); },
+  search.init({ stateDir: dir, getJson: getJson, jellyfin: (opts && opts.jellyfin) || jellyfin, now: Date.now,
+    deadlineMs: opts && opts.deadlineMs, apps: function (cb) { cb((opts && opts.apps) || APPS); },
     launch: function (id, params, cb) { launched.push(id); cb({ ok: true }); } });
 }
 
@@ -128,17 +131,138 @@ step('only an app the last search offered for that title opens, at its start', f
   });
 });
 
-step('TMDB not answering still gives the library', function (done) {
+step('TMDB not answering still gives the library, and says so', function (done) {
   setUp();
   tmdbDown = true;
   search.find('altro', function (r) {
-    assert.ok(r.ok);
+    assert.ok(r.ok && r.tmdbFailed && !r.tmdbRefused);
     assert.deepEqual(r.results.map(function (h) { return h.title; }), ['Dune', 'Il mio film di casa']);
-    library = null;
+    library = [];
     search.find('altro ancora', function (r2) {
-      assert.strictEqual(r2.ok, false, 'with neither, it says so');
+      assert.ok(r2.ok && r2.tmdbFailed, 'an empty library does not hide it');
       assert.strictEqual(search.blocked(), null, 'LG is never asked, so nothing blocks it');
       done();
+    });
+  });
+});
+
+step('a key TMDB refuses is told apart from TMDB not answering', function (done) {
+  setUp();
+  tmdbRefuses = true;
+  search.find('rifiuto', function (r) {
+    assert.ok(r.tmdbFailed && r.tmdbRefused);
+    var code = /c=([0-9a-f]+)/.exec(search.pair('http://tv:8080').url)[1];
+    search.link({ c: code, key: KEY }, function (r2) {
+      assert.strictEqual(r2.ok, false);
+      assert.ok(/did not accept the key/.test(r2.error), r2.error);
+      assert.ok(r2.error.indexOf(KEY) === -1, 'the key is not echoed');
+      tmdbRefuses = false;
+      tmdbDown = true;
+      search.link({ c: code, key: KEY }, function (r3) {
+        assert.ok(/did not answer/.test(r3.error), r3.error);
+        search.link({ c: code, key: 'short' }, function (r4) {
+          assert.ok(/^A TMDB API key/.test(r4.error));
+          done();
+        });
+      });
+    });
+  });
+});
+
+step('a search overtaken by a newer one is answered at once', function (done) {
+  setUp();
+  var first = null;
+  search.find('du', function (r) { first = r; });
+  search.find('dune', function (r) {
+    assert.ok(first && first.stale && !first.results.length, 'the first is answered, empty');
+    assert.ok(!r.stale && r.results.length);
+    done();
+  });
+});
+
+step('the deadline answers with what has arrived', function (done) {
+  setUp({ deadlineMs: 30 });
+  held = [];
+  search.find('lento', function (r) {
+    assert.ok(r.ok && r.partial);
+    var titles = r.results.map(function (h) { return h.title; });
+    assert.ok(titles.indexOf('Dune') !== -1 && titles.indexOf('Dune: Prophecy') === -1, 'the series still on its way is left out');
+    held.forEach(function (f) { f(); });
+    done();
+  });
+});
+
+step('without Jellyfin linked or TMDB, nothing is reported as found in Jellyfin', function (done) {
+  try { fs.unlinkSync(path.join(dir, 'tmdb.json')); } catch (e) {}
+  setUp({ jellyfin: { search: function (q, cb) { cb(null); }, status: function () { return { configured: false }; } } });
+  search.find('dune', function (r) {
+    assert.ok(r.ok && r.tmdb === false && r.jellyfin === false && r.jellyfinLinked === false);
+    setUp({ jellyfin: { search: function (q, cb) { cb(null); }, status: function () { return { configured: true }; } } });
+    search.find('dune', function (r2) {
+      assert.ok(r2.jellyfin === false && r2.jellyfinLinked === true, 'linked but not answering');
+      fs.writeFileSync(path.join(dir, 'tmdb.json'), JSON.stringify({ key: KEY }));
+      done();
+    });
+  });
+});
+
+step('a library series is not matched to a TMDB film with its number', function (done) {
+  setUp();
+  library = [{ title: 'Game of Thrones', kind: 'series', year: 2011, tmdb: '10', image: null }];
+  search.find('trono', function (r) {
+    var titles = r.results.map(function (h) { return h.title; });
+    assert.strictEqual(titles[0], 'Game of Thrones', 'the series is kept as the library\'s own');
+    var dune = r.results[titles.indexOf('Dune')];
+    assert.ok(dune.apps.every(function (a) { return a.id !== 'org.jellyfin.webos'; }), 'the film gets no Jellyfin chip');
+    done();
+  });
+});
+
+step('without Jellyfin\'s app, a library title is named, not dropped', function (done) {
+  setUp({ apps: APPS.slice(0, 2) });
+  library = [{ title: 'Dune (1984)', kind: 'film', year: 1984, tmdb: '30', image: null }];
+  search.find('dune 84', function (r) {
+    var old = r.results.filter(function (h) { return h.title === 'Dune (1984)'; })[0];
+    assert.ok(old, 'listed although not in Italy');
+    assert.deepEqual(old.apps, []);
+    assert.deepEqual(old.also, ['Jellyfin']);
+    assert.strictEqual(r.elsewhere, 0);
+    done();
+  });
+});
+
+step('a service\'s own app wins over its variants', function (done) {
+  setUp({ apps: [{ id: 'kids', title: 'YouTube Kids' }, { id: 'yt', title: 'YouTube' }, { id: 'nf', title: 'Netflix' },
+    { id: 'apv', title: 'Amazon Prime Video' }, { id: 'pv', title: 'Prime Video' }] });
+  search.find('dune', function (r) {
+    var series = r.results.filter(function (h) { return h.title === 'Dune: Prophecy'; })[0];
+    assert.deepEqual(series.apps.map(function (a) { return a.id; }), ['pv']);
+    done();
+  });
+});
+
+step('accents fold, and other scripts are kept', function (done) {
+  setUp();
+  library = [{ title: 'Amelie', kind: 'film', year: 2001, tmdb: null, image: null }];
+  TITLES['/movie/40'] = { id: 40, title: 'Il favoloso mondo di Am\u00e9lie', original_title: 'Le Fabuleux Destin d\u2019Am\u00e9lie Poulain', release_date: '2001-04-25',
+    'watch/providers': { results: { IT: { flatrate: [{ provider_name: 'Netflix' }] } } } };
+  library[0].title = 'Il favoloso mondo di Amelie';
+  var multi = getJson;
+  search.init({ stateDir: dir, now: Date.now, jellyfin: jellyfin, apps: function (cb) { cb(APPS); },
+    getJson: function (url, cb) {
+      if (/\/search\/multi\?/.test(url)) { asked.push(url); return setImmediate(function () { cb(null, { results: [{ media_type: 'movie', id: 40 }] }); }); }
+      multi(url, cb);
+    } });
+  search.find('amelie', function (r) {
+    assert.strictEqual(r.results.length, 1, 'one title, not the library\'s copy twice');
+    assert.strictEqual(r.results[0].apps[0].id, 'org.jellyfin.webos');
+    var n = asked.length;
+    search.find('\u5343\u3068\u5343\u5c0b', function () {
+      search.find('\uae30\uc0dd\ucda9', function () {
+        assert.strictEqual(asked.length, n + 2, 'two queries in other scripts are two searches, not one');
+        delete TITLES['/movie/40'];
+        done();
+      });
     });
   });
 });
