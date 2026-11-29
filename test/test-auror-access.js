@@ -47,7 +47,12 @@ aurorTv.init({
   luna: function (uri, params, cb) { cb(null); },
   control: function (kind, value, cb) { cb({ ok: true }); },
   procDir: path.join(dir, 'proc'), sshFlag: flag, dropbear: dropbear, sshStateDir: path.join(dir, 'sshd'),
-  spawn: function () { return { unref: function () {} }; },
+  // dropbear goes to the background, where it is found by its name.
+  spawn: function () {
+    try { fs.mkdirSync(path.join(dir, 'proc', '4242')); } catch (e) {}
+    fs.writeFileSync(path.join(dir, 'proc', '4242', 'comm'), 'dropbear\n');
+    return { unref: function () {} };
+  },
   kill: function () {},
   sshkeys: { status: function (cb) { cb({ passwordNow: true, passwordAfterReboot: true, keys: [] }); } }
 });
@@ -95,6 +100,7 @@ function request(o) {
 function flagSet() { return fs.existsSync(flag); }
 function resetSsh() {
   if (flagSet()) fs.unlinkSync(flag);
+  try { fs.unlinkSync(path.join(dir, 'proc', '4242', 'comm')); } catch (e) {}
   timers = [];
 }
 
@@ -269,6 +275,8 @@ global.setTimeout = realSetTimeout;
 global.clearTimeout = realClearTimeout;
 Date.now = realDateNow;
 console.log = realLog;
+try { fs.unlinkSync(path.join(dir, 'proc', '4242', 'comm')); } catch (e) {}
+try { fs.rmdirSync(path.join(dir, 'proc', '4242')); } catch (e) {}
 fs.readdirSync(dir).forEach(function (f) {
   var p = path.join(dir, f);
   if (fs.statSync(p).isDirectory()) fs.rmdirSync(p); else fs.unlinkSync(p);

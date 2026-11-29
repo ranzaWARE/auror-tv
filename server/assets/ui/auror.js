@@ -3,7 +3,8 @@
 // phone's own, opened in a new tab with a code from the server.
 
 const aurorState = { net: null, sleep: null, ssh: null, gallery: null, albums: null, wake: null, wakeSent: false, busy: '' };
-const AUROR_SLEEP_STEPS = [0, 30, 60, 90, 120];
+// What LG's own sleep timer takes.
+const AUROR_SLEEP_STEPS = [0, 10, 30, 60, 90, 120];
 
 async function aurorGet(path) {
   try { return await homeGet(path); } catch (e) { return null; }
@@ -39,15 +40,14 @@ function renderAuror() {
     : (net.kind === 'wifi' ? 'Wi-Fi' + (net.ssid ? ' “' + net.ssid + '”' : '') : t('auror.netWired', 'Cable')) + ' · ' +
       (net.state === 'online' ? t('auror.netOnline', 'online') : t('auror.netLimited', 'connected, but no internet')) + (net.ip ? ' · ' + net.ip : '');
 
-  const sleep = aurorState.sleep, left = sleep && sleep.minutes ? sleep.minutes : 0;
+  const sleep = aurorState.sleep, left = sleep && sleep.minutes ? sleep.minutes : 0, set = sleep && sleep.set ? sleep.set : 0;
   q('auror-sleep-state').textContent = left
     ? t('auror.sleepLeft', 'The TV switches off in {n} min.', { n: left })
-    : t('auror.sleepOff', 'Off. Set, it goes on while an app is in front, and a minute before the TV says so.');
+    : t('auror.sleepOff', 'Off. LG’s own sleep timer, as on the Control tab: it goes on while an app is in front.');
   const sel = q('auror-sleep');
   sel.innerHTML = AUROR_SLEEP_STEPS.map(m => '<option value="' + m + '">' +
-    esc(m ? t('auror.minutes', '{n} min', { n: m }) : t('common.off', 'Off')) + '</option>').join('') +
-    (left && AUROR_SLEEP_STEPS.indexOf(left) === -1 ? '<option value="' + left + '">' + esc(t('auror.minutes', '{n} min', { n: left })) + '</option>' : '');
-  sel.value = String(left);
+    esc(m ? t('auror.minutes', '{n} min', { n: m }) : t('common.off', 'Off')) + '</option>').join('');
+  sel.value = String(AUROR_SLEEP_STEPS.indexOf(set) === -1 ? 0 : set);
 
   const g = aurorState.gallery;
   const modes = { off: t('auror.photosOff', 'no photo, Glasshouse’s wallpapers'), one: t('auror.photosOne', 'one photo'), rotate: t('auror.photosRotate', 'all, in turn') };
