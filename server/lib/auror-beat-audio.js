@@ -268,6 +268,17 @@ function createTracker(observer) {
     if (history.length > HISTORY) history.shift();
     var s = stability(history);
     if (!s || s.confidence < MIN_CONFIDENCE) {
+      // The settled tempo lost with no silence between, as one song runs into
+      // the next: the windows start again, and the quick path finds the new one.
+      if (settled && published) {
+        history = [];
+        settled = false;
+        doubted = false;
+        quick = [];
+        published = null;
+        pendingChange = null;
+        return;
+      }
       published = null;
       pendingChange = null;
       // Six windows seen and a tempo far from steady among them: the early one was a guess.

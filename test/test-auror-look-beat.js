@@ -23,6 +23,9 @@ var mediaReads = 0, polls = 0;
 home.musicPlaying = function (cb) { mediaReads++; cb(true); };
 aurorBeat.polled = function () { polls++; };
 aurorBeat.beat = function () { return heard; };
+var never = null, paused = false;
+aurorBeat.unavailable = function () { return never; };
+aurorBeat.silent = function () { return paused; };
 var controlCalls = [], controlResult = { ok: true };
 routes.init({ controls: /** @type {any} */ ({ doControl: function (action, value, cb) {
   controlCalls.push(action);
@@ -59,7 +62,7 @@ var steps = [
     setLook({ mascots: true, followBeat: true }, function () {
       get('/api/home/look/beat', function (status, r) {
         assert.strictEqual(status, 200);
-        assert.deepEqual(r, { ok: true, beat: heard }, 'the beat as lib/auror-beat has it');
+        assert.deepEqual(r, { ok: true, beat: heard, beatUnavailable: null }, 'the beat as lib/auror-beat has it');
         assert.strictEqual(mediaReads, 0, 'no read of the media state');
         assert.strictEqual(polls, 0, 'and no poll: the look every 5 s owns the capture');
         next();
@@ -70,7 +73,7 @@ var steps = [
     setLook({ mascots: true, followBeat: false }, function () {
       get('/api/home/look/beat', function (status, r) {
         assert.strictEqual(status, 200);
-        assert.deepEqual(r, { ok: true, beat: null }, 'following the beat off: null');
+        assert.deepEqual(r, { ok: true, beat: null, beatUnavailable: null }, 'following the beat off: null');
         next();
       });
     });
@@ -78,7 +81,7 @@ var steps = [
   function (next) {
     setLook({ mascots: false, followBeat: true }, function () {
       get('/api/home/look/beat', function (status, r) {
-        assert.deepEqual(r, { ok: true, beat: null }, 'mascots off: null');
+        assert.deepEqual(r, { ok: true, beat: null, beatUnavailable: null }, 'mascots off: null');
         assert.strictEqual(mediaReads, 0);
         assert.strictEqual(polls, 0);
         next();
@@ -92,7 +95,20 @@ var steps = [
         assert.deepEqual(r.beat, heard, 'the look still carries the beat');
         assert.strictEqual(mediaReads, 1);
         assert.strictEqual(polls, 1, 'and is the poll');
-        next();
+        assert.strictEqual(r.beatUnavailable, undefined);
+        never = 'webos';
+        get('/api/home/look', function (status2, r2) {
+          assert.strictEqual(r2.beatUnavailable, 'webos', 'a beat that cannot come is said, so the saver stops asking');
+          never = null;
+          paused = true;
+          get('/api/home/look', function (status3, r3) {
+            assert.strictEqual(r3.music, false, 'a song the capture hears silent is paused');
+            assert.strictEqual(polls, 3, 'and the capture is still polled, as the app says it plays');
+            paused = false;
+            console.log('  ✓ the look says a beat that cannot come, and music the capture hears paused');
+            next();
+          });
+        });
       });
     });
   },

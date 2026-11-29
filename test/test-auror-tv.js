@@ -121,14 +121,24 @@ tv.checkSaver();
 assert.deepEqual(controls, [], 'music behind it keeps the TV on');
 saver.music = false;
 tv.checkSaver();
-assert.deepEqual(controls, [['powerOff', null]], 'past 30 minutes of screen saver, switched off');
+assert.deepEqual(controls, [], 'the music just stopped: counted from then, not from the saver coming on');
+now += 29 * 60000;
+tv.checkSaver();
+assert.deepEqual(controls, []);
+now += 60000;
+tv.checkSaver();
+assert.deepEqual(controls, [['powerOff', null]], '30 minutes after the music stopped, switched off');
 tv.checkSaver();
 assert.strictEqual(controls.length, 1, 'once for one screen saver');
+saver = { since: now, minutes: 30, music: false };
+now += 31 * 60000;
+tv.checkSaver();
+assert.strictEqual(controls.length, 2, 'a new screen saver counts from its own start');
 saver = { since: now, minutes: 0, music: false };
 now += 300 * 60000;
 tv.checkSaver();
-assert.strictEqual(controls.length, 1, 'never, when set so');
-console.log('  ✓ after the screen saver\'s minutes the TV is switched off, unless music plays or it is set to never');
+assert.strictEqual(controls.length, 2, 'never, when set so');
+console.log('  ✓ the TV is switched off the screen saver\'s minutes after it came on or the music stopped, unless set to never');
 tv.init({
   luna: function () {}, control: function () {}, now: function () { return now; },
   procDir: proc, sshFlag: flag, dropbear: dropbear, sshStateDir: path.join(dir, 'sshd'),
