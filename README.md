@@ -6,6 +6,8 @@ Gira direttamente su una TV LG webOS con root, senza servizi cloud. Pensata per 
 
 [Prova la demo](https://ranzaware.github.io/auror-tv/demo/) · [Documentazione](https://ranzaware.github.io/auror-tv/) · [Ultima release](https://github.com/ranzaWARE/auror-tv/releases/latest)
 
+![Mimus, la mascotte di AUROR, mangia un frutto e passa dai pixel grossi di prima a quelli nuovi](docs/logo/mimus-upgrade.gif)
+
 ## Cosa aggiunge a Glasshouse
 
 - **Tutto in italiano:** dashboard, Home, app sulla TV e messaggi del server.

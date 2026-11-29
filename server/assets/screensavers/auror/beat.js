@@ -3,8 +3,8 @@
  * hears (lib/auror-beat). Imported by main.qml beside it and required by
  * test/test-auror-beat.js, so plain ES5 with no QML in it.
  *
- * Each GIF is four frames, two to a beat, drawn at 120 BPM; frames 1 and 3
- * fall on the beat, where Mimus is down (scripts/auror-mimus-music.py). The saver keeps its own anchor, a time a beat fell on,
+ * Each GIF is four or eight frames, two to a beat, drawn at 120 BPM; the odd
+ * frames fall on the beat, where Mimus is down (scripts/auror-mimus-music.py). The saver keeps its own anchor, a time a beat fell on,
  * and moves it toward the server's only by easing, so Mimus never jumps.
  *
  * A state is { bpm, anchor, from, shift, easeStart, easeMs }: while easing,

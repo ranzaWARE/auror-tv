@@ -3538,7 +3538,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
    * them every few seconds.
    */
   var mascotTimer = null;
-  var MASCOTS = { mimus: { ms: 9000, file: 'mimus-run' }, quetza: { ms: 14000, file: 'quetza' } };
+  var MASCOTS = { mimus: { ms: 15000, file: 'mimus-run' }, quetza: { ms: 14000, file: 'quetza' } };
   /*
    * The season Mimus dresses for, by the TV's date, as the AUROR screen
    * saver's seasonOf(): a hat for Christmas and New Year, a pumpkin at
@@ -3567,7 +3567,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     el.innerHTML = '<img src="/assets/screensavers/auror/' + MASCOTS[who].file + (season ? '-' + season : '') + '-' + themeName + '.gif" alt="">';
     el.className = '';
     void el.offsetWidth;
-    el.className = who + (season ? ' season' : '');
+    el.className = who;
     mascotTimer = setTimeout(function () { el.className = ''; el.innerHTML = ''; planMascot(); }, MASCOTS[who].ms + 200);
   }
 

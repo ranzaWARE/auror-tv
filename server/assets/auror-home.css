@@ -396,11 +396,11 @@ body{font-family:"Space Grotesk",sans-serif !important;color:#e0e4ea !important}
 /* ---- Mimus and Quetza: pixel art crossing now and then, never in the way ---- */
 #mascot{position:absolute;left:0;top:0;pointer-events:none;display:none;z-index:2}
 #mascot img{display:block;width:100%;height:100%;image-rendering:pixelated}
-#mascot.mimus{display:block;top:920px;width:192px;height:147px;opacity:.9;
-  -webkit-animation:mimus-run 9s linear forwards;animation:mimus-run 9s linear forwards}
-.inputs #mascot.mimus{top:400px}
-/* In a season's hat his GIF is six cells taller (scripts/auror-mimus-music.py RUN_RISE): drawn at the same scale, feet where they were. */
-#mascot.mimus.season{height:192px;margin-top:-45px}
+/* At the GIF's own size, 4 px a cell, room for a season's hat in every one. His planted foot goes back
+   16 px a frame of 100 ms: across 2400 px in 15 s, the ground keeps pace with it. */
+#mascot.mimus{display:block;top:893px;width:200px;height:172px;opacity:.9;
+  -webkit-animation:mimus-run 15s linear forwards;animation:mimus-run 15s linear forwards}
+.inputs #mascot.mimus{top:373px}
 #mascot.quetza{display:block;top:24px;width:295px;height:160px;opacity:.9;
   -webkit-animation:quetza-fly 14s ease-in-out forwards;animation:quetza-fly 14s ease-in-out forwards}
 .light #mascot.mimus,.light #mascot.quetza{opacity:.85}
