@@ -1579,6 +1579,8 @@ function handleHomeRoute(req, res, u, pathname) {
         c.immich = homeModule.immich.status();
         c.ha = aurorHa.status();
         c.update = aurorUpdate.status();
+        // AUROR: its power button and switching off after the screen saver go with allowPower.
+        c.power = !!config.allowPower;
         c.saver = screensaversModule ? { mode: screensaversModule.screensaverMode(), level: screensaversModule.screensaverLevel(),
           available: !screensaversModule.heldBack() } : null;
       });
@@ -1626,7 +1628,7 @@ function handleHomeRoute(req, res, u, pathname) {
     if (pathname === '/api/home/search/status') return reply(homeModule.search.status());
     // AUROR's top bar and settings (lib/auror-tv).
     if (pathname === '/api/home/network') return aurorTv.networkStatus(reply);
-    if (pathname === '/api/home/sleep') return reply(aurorTv.sleepStatus());
+    if (pathname === '/api/home/sleep') return aurorTv.sleepStatus(reply);
     if (pathname === '/api/home/ssh') return aurorTv.sshStatus(aurorSshReply(req, u.query, reply));
     if (pathname === '/api/home/jellyfin/image') return homeModule.jellyfin.image(u.query || {}, res);
     if (pathname === '/api/home/weather') return homeModule.weather(reply);
@@ -1776,7 +1778,7 @@ function handleHomeRoute(req, res, u, pathname) {
       }
       if (pathname === '/api/home/autoupdate') return aurorUpdate.setAuto(!!(body && body.auto === true), reply);
       if (pathname === '/api/home/updatenow') return aurorUpdate.updateNow(reply);
-      if (pathname === '/api/home/sleep') return reply(body && body.next === true ? aurorTv.nextSleep() : aurorTv.setSleep(body && body.minutes));
+      if (pathname === '/api/home/sleep') return body && body.next === true ? aurorTv.nextSleep(reply) : aurorTv.setSleep(body && body.minutes, reply);
       if (pathname === '/api/home/poweroff') return aurorTv.powerOff(reply);
       if (pathname === '/api/home/ssh') return aurorSshSwitch(req, res, u, pathname, body, reply);
       if (pathname === '/api/home/start-layout') return homeModule.setHideLgHomeAtStart(body, reply);

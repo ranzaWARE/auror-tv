@@ -1072,7 +1072,9 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   var TOP = ['btnSearch', 'btnNet', 'btnTimer', 'btnTheme', 'btnSettings', 'btnPower'];
   // Classes a button keeps beside its focus: the network's state, the timer running.
   var topExtra = {};
-  function topShown(i) { return TOP[i] !== 'btnSearch' || searchOn(); }
+  function topShown(i) { return TOP[i] === 'btnSearch' ? searchOn() : TOP[i] !== 'btnPower' || powerOn(); }
+  // AUROR: with config.json's allowPower off, Home offers no switching off.
+  function powerOn() { return !data || data.power !== false; }
   function topStep(from, dc) {
     for (var i = from + dc; i >= 0 && i < TOP.length; i += dc) if (topShown(i)) return i;
     return from;
@@ -2927,8 +2929,9 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   }
 
   /*
-   * The sleep timer runs on the server, so it goes on in an app. OK goes
-   * 30, 60, 90 and 120 minutes, then off; the button shows what is left.
+   * The sleep timer is LG's own, set by the server (lib/auror-tv), so it
+   * goes on in an app and is the one the dashboard shows. OK goes 30, 60, 90
+   * and 120 minutes, then off; the button shows what is left.
    */
   var sleepEnds = 0;
   function takeSleep(r) {
@@ -3134,7 +3137,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       });
       // The TV switched off after that long on the screen saver, unless music plays behind it (lib/auror-tv).
       var offSteps = [15, 30, 60, 120, 0], offNow = typeof lk.saverOff === 'number' ? lk.saverOff : 30;
-      rows.push({
+      if (powerOn()) rows.push({
         kind: 'cycle', label: t('home.set.saverOff', 'Switch the TV off after'),
         help: t('home.set.saverOffHelp', 'Of screen saver. Not while music plays, as on Spotify'),
         value: offNow ? t('home.set.minutes', '{n} min', { n: offNow }) : t('home.set.never', 'Never'),
@@ -3585,7 +3588,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
         value: settings.busy === 'ssh' ? t('home.set.switching', 'Switching…') : onText(s.enabled), act: function () { setSsh(!s.enabled); } },
       { kind: 'info', label: t('home.set.sshRunning', 'Server'), value: s.running ? t('home.set.sshListening', 'Listening on port 22') : t('home.set.off', 'Off') },
       { kind: 'info', label: t('home.set.sshSignIn', 'Sign-in'), value: signIn,
-        help: s.passwordNow ? t('home.set.sshPasswordHelp', 'The Homebrew Channel’s password is alpine unless changed: add a key in the Glasshouse app to switch it off') : '' }
+        help: !s.passwordNow ? '' : s.passwordAfterReboot === false ? t('home.set.sshPasswordUntilRestart', 'A key is in place: the password stops letting in once the TV restarts')
+          : t('home.set.sshPasswordHelp', 'The Homebrew Channel’s password is alpine unless changed. A key added on the web dashboard’s Server tab, which needs a token in config.json, switches it off once the TV restarts.') }
     ];
     if (net && net.ip) rows.push({ kind: 'info', label: t('home.set.sshAddress', 'Address'), value: 'root@' + net.ip });
     return rows;
@@ -3605,7 +3609,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     renderSettings();
     postJson('/api/home/ssh', { on: on }, function (r) {
       settings.busy = '';
-      if (!r || !r.ok) toast(t('home.set.sshFailed', 'SSH did not change'), r && r.error);
+      if (!r || !r.ok) { toast(t('home.set.sshFailed', 'SSH did not change'), r && r.error); loadSsh(); }
       else settings.ssh = r;
       renderSettings();
     });
@@ -4753,7 +4757,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     var inputs = !!(data && layout && !state.arranging && (items('dev').length || items('rec').length || jfRow.items.length));
     $('stage').className = (state.arranging ? 'arranging' : '') + (recents.open ? ' recents' : '') + (themeName === 'light' ? ' light' : '') +
       (settings.open ? ' settings' : '') + (faultShown ? ' fault' : '') + (inputs ? ' inputs' : '') +
-      (finder.open ? ' finding' : '') + (finder.typing ? ' typing' : '') + (searchOn() ? '' : ' no-search') + (folder.open ? ' folder' : '') +
+      (finder.open ? ' finding' : '') + (finder.typing ? ' typing' : '') + (searchOn() ? '' : ' no-search') + (powerOn() ? '' : ' no-power') + (folder.open ? ' folder' : '') +
       (photos.open ? ' photos' : '') + (photos.viewer ? ' viewing' : '') +
       (ha.open ? ' ha' : '') + (ha.detail ? ' ha-detail' : '') + (ha.cam ? ' ha-cam' : '') +
       (!layout || layout.showClock === false ? ' no-clock' : '') + (layout && layout.showAppLabels === false ? ' no-app-labels' : '') + (cardsOn() ? ' cards' : '') + (layout && layout.focusPulse === true ? ' pulse' : '') +

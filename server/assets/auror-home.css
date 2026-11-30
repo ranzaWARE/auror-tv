@@ -412,6 +412,7 @@ body{font-family:"Space Grotesk",sans-serif !important;color:#e0e4ea !important}
 /* ---- Search: a button beside the theme and the settings, and its panel over the right of the screen ---- */
 #rail{display:none !important}
 .no-search #btnSearch{display:none}
+.no-power #btnPower{display:none}
 #finder{z-index:5;left:auto;right:0;width:1040px;padding:120px 120px 0 72px;background:#1c2028;
   border-left:1px solid rgba(255,255,255,.08);box-shadow:-24px 0 60px rgba(0,0,0,.35);
   -webkit-transform:translateX(100%);transform:translateX(100%)}

@@ -2721,7 +2721,7 @@ if (!CLI_MODE) {
   // AUROR: the Wi-Fi state, sleep timer, switching off and SSH on its Home (lib/auror-tv),
   // and switching off after the screen saver.
   aurorTv.init({ luna: luna, control: doControl, sshkeys: sshKeys, stateDir: __dirname,
-    saverState: glasshouseHome ? aurorSaverState : null });
+    saverState: glasshouseHome ? aurorSaverState : null, canPower: function () { return !!CONFIG.allowPower; } });
   aurorHa.init({ stateDir: __dirname, control: doControl });
   aurorWake.init({ stateDir: __dirname, control: doControl });
   aurorSong.init({ luna: luna });
