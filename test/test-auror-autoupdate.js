@@ -2,6 +2,9 @@
  * the small hours, never while someone may be watching, and not at all once
  * switched off. Strict ES5: also runs on node 0.10. */
 var assert = require('assert');
+var fs = require('fs');
+var os = require('os');
+var path = require('path');
 var auto = require('../server/lib/auror-autoupdate');
 
 var summary, installs, settings, off, hour, installOk, busy;
@@ -11,12 +14,17 @@ var updater = {
   checkForUpdate: function (minAge, cb) { cb(null, summary); },
   updateSummary: function () { return summary; }
 };
-function reset() {
-  summary = { available: true, latest: '0.122.201', installed: '0.122.200' };
+var stateFile = path.join(os.tmpdir(), 'auror-update-' + process.pid + '.json');
+var clock = 1000000;
+function reset(opts) {
+  opts = opts || {};
+  summary = { available: true, latest: '0.122.201', installed: opts.version || '0.122.200' };
   installs = 0; settings = []; off = false; hour = 14; installOk = true; busy = false;
   config.update = {};
+  if (!opts.keepState) { try { fs.unlinkSync(stateFile); } catch (e) {} }
   auto.start({
     updater: updater, config: config, firstMs: 0, log: function () {},
+    version: summary.installed, stateFile: stateFile, nowMs: function () { return clock; }, powerDelayMs: 0,
     control: function (action, v, cb) { assert.strictEqual(action, 'update'); installs++; cb(installOk ? { ok: true, updated: true } : { ok: false, error: 'no network' }); },
     tvOff: function () { return off; },
     writeSettings: function (patch, cb) { settings.push(patch); cb(null); },
@@ -111,8 +119,67 @@ step('Update now with nothing newer says so and installs nothing', function () {
   assert.strictEqual(reply.installing, false);
 });
 
+step('a version rolled back is not installed again until a newer one is out', function () {
+  reset();
+  off = true;
+  assert.strictEqual(tick(), 'installed');
+  // The server comes back on the older version: rolled back from the dashboard, or by tvwebctl.
+  reset({ keepState: true });
+  off = true;
+  assert.strictEqual(auto.status().skipped, '0.122.201');
+  assert.strictEqual(tick(), 'rolled back');
+  assert.strictEqual(installs, 0);
+  summary.latest = '0.122.202';
+  assert.strictEqual(auto.status().skipped, null);
+  assert.strictEqual(tick(), 'installed');
+});
+
+step('Update now installs a rolled-back version all the same', function () {
+  reset();
+  off = true;
+  tick();
+  reset({ keepState: true });
+  var reply;
+  auto.updateNow(function (r) { reply = r; });
+  assert.strictEqual(reply.installing, true);
+  assert.strictEqual(auto.status().skipped, null);
+});
+
+step('a failed install is shown, and still waits after a restart', function () {
+  reset();
+  off = true;
+  installOk = false;
+  assert.strictEqual(tick(), 'failed');
+  assert.strictEqual(auto.status().error, 'no network');
+  reset({ keepState: true });
+  off = true;
+  assert.strictEqual(auto.status().error, 'no network');
+  assert.strictEqual(tick(), 'waiting');
+  clock += 13 * 3600000;
+  assert.strictEqual(tick(), 'installed');
+  assert.strictEqual(auto.status().error, null);
+});
+
 steps.forEach(function (s) {
   s[1]();
   console.log('  ✓ ' + s[0]);
 });
-console.log('ALL test-auror-autoupdate.js assertions passed!');
+
+// The TV switched off is suspended minutes later (a C1): it looks at once.
+reset();
+var asked = 0, check = updater.checkForUpdate;
+updater.checkForUpdate = function (minAge, cb) { asked++; check(minAge, cb); };
+auto.powerChanged(true);
+setTimeout(function () {
+  assert.strictEqual(asked, 1, 'switched on, the latest release is asked for');
+  assert.strictEqual(installs, 0, 'and nothing installed with the TV on');
+  off = true;
+  auto.powerChanged(false);
+  setTimeout(function () {
+    assert.strictEqual(installs, 1, 'switched off, it goes in before the TV suspends');
+    updater.checkForUpdate = check;
+    try { fs.unlinkSync(stateFile); } catch (e) {}
+    console.log('  ✓ switched on it asks for the latest release, switched off it installs it at once');
+    console.log('ALL test-auror-autoupdate.js assertions passed!');
+  }, 20);
+}, 20);

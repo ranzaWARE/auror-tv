@@ -450,7 +450,7 @@ function installUpdate(opts, cb) {
               return fail('the downloaded release declares v' + decl + ', not v' + ver);
             }
 
-            var files = listFiles(src), installed = [], bad = null;
+            var files = listFiles(src), installed = [], added = [], bad = null;
             rmrf(prevDir, function () {
               for (var i = 0; i < files.length; i++) {
                 var rel = files[i];
@@ -461,12 +461,19 @@ function installUpdate(opts, cb) {
                     var keep = path.join(prevDir, rel);
                     mkdirp(path.dirname(keep));
                     copyFile(dst, keep);
+                  } else {
+                    added.push(rel);
                   }
                   installFile(path.join(src, rel), dst, isExecutable(rel));
                   installed.push(rel);
                 } catch (e) { bad = rel + ': ' + e.message; break; }
               }
-              if (bad) return fail('could not install ' + bad + ' (v' + currentVersion + ' is in .previous)');
+              // Stopped partway: the files copied so far are put back, so the
+              // next start does not load old and new mixed.
+              if (bad) {
+                var back = putBack(installed, added);
+                return fail('could not install ' + bad + (back ? ' (v' + currentVersion + ' put back)' : ' (v' + currentVersion + ' is in .previous)'));
+              }
 
               if (fs.existsSync(BOOT_HOOK) && fs.existsSync(path.join(src, '50-tvweb.sh'))) {
                 try {
@@ -498,6 +505,25 @@ function installUpdate(opts, cb) {
       });
     });
   });
+}
+
+/*
+ * After an install stopped partway: each file it replaced back from
+ * .previous, each it added removed. False if one could not be.
+ */
+function putBack(installed, added) {
+  var ok = true;
+  for (var i = 0; i < installed.length; i++) {
+    var rel = installed[i], dst = path.join(installDir, rel);
+    try {
+      if (added.indexOf(rel) !== -1) { if (fs.existsSync(dst)) fs.unlinkSync(dst); }
+      else installFile(path.join(prevDir, rel), dst, isExecutable(rel));
+    } catch (e) {
+      console.error('update: could not put ' + rel + ' back: ' + e.message);
+      ok = false;
+    }
+  }
+  return ok;
 }
 
 function rollbackUpdate(opts, cb) {
@@ -557,6 +583,7 @@ module.exports = {
   installUpdate: installUpdate,
   isBusy: isBusy,
   rollbackUpdate: rollbackUpdate,
+  putBack: putBack,
   scheduleUpdateChecks: scheduleUpdateChecks,
   setAutoCheck: setAutoCheck,
   verNewer: verNewer,

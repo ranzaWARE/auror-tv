@@ -207,4 +207,31 @@ console.log('Running test-updater.js ...');
   console.log('  ✓ each release since the installed one gives its summary, newest first, and older notes none');
 })();
 
+// An install stopped partway puts back what it had replaced and removes what it had added.
+(function testPutBack() {
+  var fs = require('fs');
+  var os = require('os');
+  var dir = path.join(os.tmpdir(), 'updater-putback-' + process.pid);
+  var prev = path.join(dir, '.previous');
+  fs.mkdirSync(dir);
+  fs.mkdirSync(prev);
+  fs.mkdirSync(path.join(prev, 'lib'));
+  fs.mkdirSync(path.join(dir, 'lib'));
+  fs.writeFileSync(path.join(prev, 'lib', 'a.js'), 'old');
+  fs.writeFileSync(path.join(dir, 'lib', 'a.js'), 'new');
+  fs.writeFileSync(path.join(dir, 'b.js'), 'added');
+  updater.init({ config: { update: {} }, version: '0.39.1', installDir: dir });
+  assert.strictEqual(updater.putBack(['lib/a.js', 'b.js'], ['b.js']), true);
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'lib', 'a.js'), 'utf8'), 'old', 'a replaced file comes back');
+  assert.strictEqual(fs.existsSync(path.join(dir, 'b.js')), false, 'an added one goes');
+  assert.strictEqual(updater.putBack(['c.js'], []), false, 'one with nothing kept is said to have failed');
+  fs.unlinkSync(path.join(dir, 'lib', 'a.js'));
+  fs.unlinkSync(path.join(prev, 'lib', 'a.js'));
+  fs.rmdirSync(path.join(prev, 'lib'));
+  fs.rmdirSync(prev);
+  fs.rmdirSync(path.join(dir, 'lib'));
+  fs.rmdirSync(dir);
+  console.log('  ✓ an install stopped partway puts back what it replaced and removes what it added');
+})();
+
 console.log('ALL test-updater.js assertions passed!\n');

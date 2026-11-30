@@ -25,7 +25,7 @@ The theme is light from sunrise to sunset at the place set for the [weather badg
 
 ### Settings from a browser
 
-The web dashboard's **Home** tab has an **AUROR** section with the same, while Glasshouse Home is on: the owner's name, the network, the sleep timer, the photos behind Home (**Manage** opens their page in a new tab), Immich (**Link** opens its page, **Unlink**, the screen saver's album and the memories on the Top Shelf), Home Assistant (**Link** or **Choose** opens its page, **Unlink**, and its readings on the Top Shelf) and SSH. SSH is switched from there only with the dashboard's token in the address (`config.json`'s `token`); without it the switch is greyed out and says so.
+The web dashboard's **Home** tab has an **AUROR** section with the same, while Glasshouse Home is on: the owner's name, the network, the sleep timer, the photos behind Home (**Manage** opens their page in a new tab), Immich (**Link** opens its page, **Unlink**, the screen saver's album and the memories on the Top Shelf), Home Assistant (**Link** or **Choose** opens its page, **Unlink**, and its readings on the Top Shelf), SSH, and AUROR's automatic updates, with what they do beside the Server tab's daily check, a version rolled back and the last failed install. SSH is switched from there only with the dashboard's token in the address (`config.json`'s `token`); without it the switch is greyed out and says so.
 
 **Computer for Steam Link** in that section is the computer Steam Link (Moonlight, under Steam's banner) streams from: opening the tile on Glasshouse Home first sends it a Wake-on-LAN magic packet, and the TV says it is waking it, as Moonlight shows the computer offline until it is up. With the computer on, type its IP address and **Find** takes its MAC address from the TV's ARP table; or type the MAC and **Save**. **Wake now** sends the packet at once, to try it. The packet goes to the network's broadcast address and to 255.255.255.255 on ports 9 and 7, and to the computer's address. The computer needs Wake-on-LAN switched on in its firmware and its operating system (on Linux, `ethtool -s <interface> wol g`, kept across boots), and is best on a cable: few Wi-Fi cards wake.
 
@@ -48,7 +48,7 @@ With Jellyfin linked, a **Continue watching** row sits under Apps: what the serv
 * **Immich**: the server and user linked, and a QR code, as for Jellyfin (see [Immich](#immich)).
 * **Home Assistant**: the server and home linked, how many entities the TV shows, **Open Home Assistant's dashboard**, **Unlink**, and a QR code for linking and choosing from a phone (see [Home Assistant](#home-assistant)).
 * **SSH**: the Homebrew Channel's SSH server, on or off. Switched on, it starts at once and at every start of the TV, as the Homebrew Channel's own setting; off, it stops, ending the sessions open. The rows say whether it is listening on port 22, whether a key or the root password lets in (the Homebrew Channel's `alpine` until changed, while there are no keys) and the address to connect to.
-* **Glasshouse**: AUROR's automatic updates, **Update now**, which asks for AUROR's latest release and installs it at once, the version installed, and Glasshouse's TV app, for everything else.
+* **Glasshouse**: AUROR's automatic updates, under it the last failed install's reason or a version rolled back, which goes in again only by hand, **Update now**, which asks for AUROR's latest release and installs it at once, the version installed, and Glasshouse's TV app, for everything else.
 
 <div class="grid cards" markdown>
 

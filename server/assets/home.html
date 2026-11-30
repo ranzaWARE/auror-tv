@@ -3240,7 +3240,9 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     if (id === 'more') {
       var up = data.update || { auto: false };
       var autoRow = { kind: 'switch', on: !!up.auto, label: t('home.set.autoUpdate', 'Automatic updates'),
-        help: up.available ? t('home.set.autoUpdateNew', 'v{version} is out: it goes in with the TV off or at night', { version: up.latest })
+        help: up.error ? t('home.set.autoUpdateFailed', 'The last try did not go in: {error}', { error: up.error })
+          : up.skipped ? t('home.set.autoUpdateSkipped', 'v{version} was rolled back: it goes in again only with Update now', { version: up.skipped })
+          : up.available ? t('home.set.autoUpdateNew', 'v{version} is out: it goes in with the TV off or at night', { version: up.latest })
           : t('home.set.autoUpdateHelp', 'New AUROR releases go in with the TV off or at night'),
         value: onText(!!up.auto), act: function () { setAutoUpdate(!up.auto); } };
       var nowRow = { kind: 'link', label: t('home.set.updateNow', 'Update now'),

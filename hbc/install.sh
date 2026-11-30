@@ -75,9 +75,16 @@ mkdir -p "$D" || fail "could not create $D"
 S="$D/.hbc-stage"
 rm -rf "$S"
 cp -r "$SRC" "$S" || fail "could not copy the server files"
+# Each file replaced is kept in .previous first, as the dashboard's update does:
+# tvwebctl puts them back if the new server will not stay up.
+P="$D/.previous"
+rm -rf "$P"
 ( cd "$S" && find . -type f ) | while read -r f; do
   case "$f" in ./50-tvweb.sh) continue ;; esac
   mkdir -p "$D/$(dirname "$f")"
+  if [ -n "$have" ] && [ -f "$D/$f" ]; then
+    mkdir -p "$P/$(dirname "$f")" && cp "$D/$f" "$P/$f"
+  fi
   mv -f "$S/$f" "$D/$f"
 done
 chmod +x "$D/tvwebctl" 2>/dev/null
