@@ -3048,8 +3048,13 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   // photos: the same for the page AUROR's photos are added from; gallery and ssh, what the server said of each.
   // editing: the owner's name is being typed, with the TV's keyboard up.
   var settings = { open: false, cat: 0, side: true, row: {}, rows: [], busy: '', pairUrl: null, pairError: '', pairAt: 0, poll: null,
-    tmdb: { url: null, error: '', at: 0 }, photos: { url: null, error: '' }, gallery: null, ssh: null, editing: false,
-    immich: { url: null, error: '', at: 0 }, ha: { url: null, error: '' } };
+    tmdb: { url: null, error: '', at: 0 }, photos: { url: null, error: '', at: 0 }, gallery: null, ssh: null, editing: false,
+    immich: { url: null, error: '', at: 0 }, ha: { url: null, error: '', at: 0 } };
+  // AUROR: a phone's code lapses ten minutes after it was last asked for
+  // (thirty for photos and Home Assistant), so its page asks again while it
+  // stays open; the server keeps the same code, and the QR code stays put.
+  var CODE_RENEW_MS = 4 * 60000;
+  function codeDue(at) { return Date.now() - at > CODE_RENEW_MS; }
   var SET_CATS = [
     { id: 'look', label: t('home.set.look', 'Look'),
       desc: t('home.set.lookDesc', 'Home’s theme and the screen saver. Automatic: light from sunrise to sunset where the weather’s place is set on the dashboard, else from 06:00 to 17:00.') },
@@ -3384,7 +3389,10 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     if (SET_CATS[i].id === 'photos') {
       requestPhotosPair();
       loadGallery();
-      settings.poll = setInterval(loadGallery, 4000);
+      settings.poll = setInterval(function () {
+        if (settings.photos.url && codeDue(settings.photos.at)) requestPhotosPair();
+        loadGallery();
+      }, 4000);
       return;
     }
     if (SET_CATS[i].id === 'ssh') return loadSsh();
@@ -3406,9 +3414,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     settings.poll = setInterval(pollJellyfin, 3000);
   }
 
-  function requestPair() {
-    settings.pairUrl = null;
-    settings.pairError = '';
+  function requestPair(renew) {
+    if (!renew) { settings.pairUrl = null; settings.pairError = ''; }
     postJson('/api/home/jellyfin/pair', {}, function (r) {
       if (r && r.ok && r.url) { settings.pairUrl = r.url; settings.pairAt = Date.now(); }
       else settings.pairError = (r && r.error) || t('home.set.jfNoCode', 'No code: the TV did not answer');
@@ -3416,9 +3423,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     });
   }
 
-  function requestTmdbPair() {
-    settings.tmdb.url = null;
-    settings.tmdb.error = '';
+  function requestTmdbPair(renew) {
+    if (!renew) { settings.tmdb.url = null; settings.tmdb.error = ''; }
     postJson('/api/home/search/pair', {}, function (r) {
       if (r && r.ok && r.url) { settings.tmdb.url = r.url; settings.tmdb.at = Date.now(); }
       else settings.tmdb.error = (r && r.error) || t('home.set.jfNoCode', 'No code: the TV did not answer');
@@ -3427,6 +3433,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   }
 
   function pollTmdb() {
+    if (settings.tmdb.url && codeDue(settings.tmdb.at)) requestTmdbPair(true);
     getJson('/api/home/search/status', function (r) {
       if (!r || !r.ok || !data) return;
       if (r.configured === !!(data.tmdb && data.tmdb.configured)) return;
@@ -3456,6 +3463,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
 
   // Linked from the phone: the rows and the shelf follow.
   function pollJellyfin() {
+    if (settings.pairUrl && codeDue(settings.pairAt)) requestPair(true);
     getJson('/api/home/jellyfin/status', function (r) {
       if (!r || !r.ok || !data) return;
       var was = data.jellyfin || {};
@@ -3542,7 +3550,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
 
   function requestPhotosPair() {
     postJson('/api/home/gallery/pair', {}, function (r) {
-      if (r && r.ok && r.url) { settings.photos.url = r.url; settings.photos.error = ''; }
+      if (r && r.ok && r.url) { settings.photos.url = r.url; settings.photos.error = ''; settings.photos.at = Date.now(); }
       else { settings.photos.url = null; settings.photos.error = (r && r.error) || t('home.set.jfNoCode', 'No code: the TV did not answer'); }
       renderSettings();
     });
@@ -3632,13 +3640,14 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
 
   function requestHaPair() {
     postJson('/api/home/ha/pair', {}, function (r) {
-      if (r && r.ok && r.url) { settings.ha.url = r.url; settings.ha.error = ''; }
+      if (r && r.ok && r.url) { settings.ha.url = r.url; settings.ha.error = ''; settings.ha.at = Date.now(); }
       else { settings.ha.url = null; settings.ha.error = (r && r.error) || t('home.set.jfNoCode', 'No code: the TV did not answer'); }
       renderSettings();
     });
   }
 
   function pollHa() {
+    if (settings.ha.url && codeDue(settings.ha.at)) requestHaPair();
     getJson('/api/home/ha/status', function (r) {
       if (!r || !r.ok || !data) return;
       var was = data.ha || {};
@@ -3697,9 +3706,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       '<div class="qd">' + esc(t('home.set.immichQrDesc', 'Scan the code: the server address and an API key are entered on the phone, not with the remote. The key stays on the TV only.')) + '</div></div></div>';
   }
 
-  function requestImmichPair() {
-    settings.immich.url = null;
-    settings.immich.error = '';
+  function requestImmichPair(renew) {
+    if (!renew) { settings.immich.url = null; settings.immich.error = ''; }
     postJson('/api/home/immich/pair', {}, function (r) {
       if (r && r.ok && r.url) { settings.immich.url = r.url; settings.immich.at = Date.now(); }
       else settings.immich.error = (r && r.error) || t('home.set.jfNoCode', 'No code: the TV did not answer');
@@ -3709,6 +3717,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
 
   // Linked from the phone: the tile comes into the row with the catalogue.
   function pollImmich() {
+    if (settings.immich.url && codeDue(settings.immich.at)) requestImmichPair(true);
     getJson('/api/home/immich/status', function (r) {
       if (!r || !r.ok || !data) return;
       var was = data.immich || {};

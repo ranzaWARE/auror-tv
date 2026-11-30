@@ -392,13 +392,21 @@ function pair(origin) {
   if (!origin) return { ok: false, error: msg('srv.home.jfNoNetwork', 'the TV has no address a phone can reach') };
   var now = nowMs();
   for (var k in codes) if (codes[k] < now) delete codes[k];
+  // The one shown is kept as the settings ask again, so the QR code stays put.
+  for (var c in codes) {
+    codes[c] = now + CODE_TTL_MS;
+    return { ok: true, url: origin + '/tmdb?c=' + c, expiresIn: CODE_TTL_MS };
+  }
   var code = crypto.randomBytes(8).toString('hex');
   codes[code] = now + CODE_TTL_MS;
   return { ok: true, url: origin + '/tmdb?c=' + code, expiresIn: CODE_TTL_MS };
 }
 
+// A code in use on the phone stays good for another ten minutes.
 function codeValid(code) {
-  return typeof code === 'string' && codes.hasOwnProperty(code) && codes[code] >= nowMs();
+  if (typeof code !== 'string' || !codes.hasOwnProperty(code) || codes[code] < nowMs()) return false;
+  codes[code] = nowMs() + CODE_TTL_MS;
+  return true;
 }
 
 /*

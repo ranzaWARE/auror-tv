@@ -44,7 +44,7 @@ With Jellyfin linked, a **Continue watching** row sits under Apps: what the serv
 * **Tiles**: which apps show. LG's Home always does.
 * **Backgrounds**: photos behind Home, one of them or all in turn, added from a phone or computer (see [Backgrounds](#backgrounds)).
 * **Search**: the switch, and TMDB's key, linked from a phone by a QR code (see [Search](#search)).
-* **Jellyfin**: the server and user linked, and a QR code. Scanned with a phone on the same network, it opens a page for the server's address and an API key (Jellyfin's **Dashboard › API Keys**), so neither is typed with the remote. The code lasts ten minutes and links once; the details are tried before they are kept, and the key is kept on the TV only, in `/var/lib/tvweb/jellyfin.json`.
+* **Jellyfin**: the server and user linked, and a QR code. Scanned with a phone on the same network, it opens a page for the server's address and an API key (Jellyfin's **Dashboard › API Keys**), so neither is typed with the remote. The QR code stays the same while the page is open, and the code it holds lapses ten minutes after it was last shown or used, and links once; the details are tried before they are kept, and the key is kept on the TV only, in `/var/lib/tvweb/jellyfin.json`.
 * **Immich**: the server and user linked, and a QR code, as for Jellyfin (see [Immich](#immich)).
 * **Home Assistant**: the server and home linked, how many entities the TV shows, **Open Home Assistant's dashboard**, **Unlink**, and a QR code for linking and choosing from a phone (see [Home Assistant](#home-assistant)).
 * **SSH**: the Homebrew Channel's SSH server, on or off. Switched on, it starts at once and at every start of the TV, as the Homebrew Channel's own setting; off, it stops, ending the sessions open. The rows say whether it is listening on port 22, whether a key or the root password lets in (the Homebrew Channel's `alpine` until changed, while there are no keys) and the address to connect to.
@@ -231,7 +231,7 @@ This is separate from the [MQTT bridge](../HOME-ASSISTANT.md), which puts the TV
 
 ## Backgrounds
 
-AUROR's own backgrounds are photos put on the TV from a browser on the same network. **Settings › Backgrounds** on the TV shows a QR code and its address: the page they open lists the photos on the TV and adds more, any number at once. Each is cut to the TV's 16:9 in the middle and shrunk to 1920 × 1080 at most by the browser before it is sent; the server takes only JPEGs it can check, up to 5 MB, and keeps 60 at most in `/var/lib/tvweb/auror-photos`. The page's code stays good while it is used and for half an hour after.
+AUROR's own backgrounds are photos put on the TV from a browser on the same network. **Settings › Backgrounds** on the TV shows a QR code and its address: the page they open lists the photos on the TV and adds more, any number at once. Each is cut to the TV's 16:9 in the middle and shrunk to 1920 × 1080 at most by the browser before it is sent; the server takes only JPEGs it can check, up to 5 MB, and keeps 60 at most in `/var/lib/tvweb/auror-photos`. The page's code stays good while it is shown on the TV or used, and for half an hour after.
 
 On the TV or on that page, **Background** is **No photo** (Glasshouse's wallpapers, below), **One photo**, the one picked, or **All, in turn**, the next every 5, 15, 30, 60 or 180 minutes. A photo stands in for every time of day's wallpaper, dimmed as they are, with the Top Shelf letting it through. The choice is kept in `/var/lib/tvweb/auror-photos.json`.
 
