@@ -72,6 +72,8 @@ WebOSWindow {
     property real beatAt: 0
     // The server has no beat route (an older one, or the demo): the look alone carries the beat.
     property bool noBeatRoute: false
+    // The server says the beat cannot come on this TV (lib/auror-beat): not asked for each second.
+    property bool beatUnavailable: false
     property bool beatBusy: false
     // Steps tried while the GIF had no frames yet.
     property int noFrames: 0
@@ -155,8 +157,9 @@ WebOSWindow {
     }
 
     /*
-     * Each glide takes three minutes to a spot up to 90 px across and 60 px
-     * up or down from the middle, and the next starts as it ends.
+     * Each glide takes three minutes to a spot up to 200 px across and 150 px
+     * up or down from the middle, and the next starts as it ends: a range
+     * wider and taller than Mimus (384 x 288), so no pixel stays under him.
      */
     ParallelAnimation {
         id: glide
@@ -166,8 +169,8 @@ WebOSWindow {
     }
 
     function wander() {
-        glideX.to = (Math.random() * 2 - 1) * 90;
-        glideY.to = (Math.random() * 2 - 1) * 60;
+        glideX.to = (Math.random() * 2 - 1) * 200;
+        glideY.to = (Math.random() * 2 - 1) * 150;
         glide.start();
     }
 
@@ -183,6 +186,7 @@ WebOSWindow {
                 win.lookAt = Date.now();
                 if (r && r.look && typeof r.look.mascots === "boolean") win.mascots = r.look.mascots;
                 if (r && r.look) win.followBeat = r.look.followBeat !== false;
+                if (r && r.music) win.beatUnavailable = !!r.beatUnavailable;
                 if (r && typeof r.lang === "string" && r.lang !== win.lang) { win.lang = r.lang; win.refresh(); }
                 win.song = r && r.music && r.song && r.song.title ? r.song.title + (r.song.artist ? "  \u00b7  " + r.song.artist : "") : "";
                 if (r && typeof r.music === "boolean" && r.music !== win.music) {
@@ -215,6 +219,7 @@ WebOSWindow {
             win.beatAt = Date.now();
             try {
                 var r = JSON.parse(x.responseText);
+                if (r && r.beatUnavailable) win.beatUnavailable = true;
                 win.takeBeat(r ? Beat.usable(r.beat, Date.now()) : null);
             } catch (e) { }
         };
@@ -258,7 +263,7 @@ WebOSWindow {
     Timer { interval: 1000; running: true; repeat: true; onTriggered: win.refresh() }
     // Often enough to hear when the music starts or stops.
     Timer { interval: 5000; running: true; repeat: true; onTriggered: win.readLook() }
-    Timer { interval: 1000; running: win.music && win.mascots && win.followBeat && !win.noBeatRoute; repeat: true; onTriggered: win.readBeat() }
+    Timer { interval: 1000; running: win.music && win.mascots && win.followBeat && !win.noBeatRoute && !win.beatUnavailable; repeat: true; onTriggered: win.readBeat() }
     Timer { interval: 180000; running: win.music; repeat: true; onTriggered: win.newScene() }
     Timer { id: stepper; repeat: false; onTriggered: win.step() }
     onFollowingChanged: if (following) step(); else stepper.stop()

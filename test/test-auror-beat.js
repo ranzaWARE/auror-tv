@@ -165,6 +165,21 @@ function settled(t) {
   console.log('  ✓ no provisional tempo once a settled one has been published');
 })();
 
+(function () {
+  // One song straight into the next: once the settled tempo is lost, the quick one finds the new song.
+  var t = audio.createTracker();
+  t.pushSamples(clicks(120, 30, 0.1, 0.05).samples);
+  assert.ok(settled(t));
+  var next = clicks(93, 12, 0.2, 0.05).samples, found = null;
+  for (var s = 0; s < 12 && found === null; s += 0.5) {
+    t.pushSamples(next.slice(s * RATE, (s + 0.5) * RATE));
+    var e = t.estimate();
+    if (e && Math.abs(e.bpm - 93) < 2) found = s + 0.5;
+  }
+  assert.ok(found !== null && found <= 10, 'the new tempo within 10 s, not 16: ' + found);
+  console.log('  ✓ with no silence between two songs, the new tempo is found within 10 s');
+})();
+
 // ---- stability and hysteresis
 (function () {
   assert.strictEqual(audio.stability([120, 120, 120, 120, 120]), null, 'five windows are not enough');
@@ -600,27 +615,69 @@ function pollAndTick() { beatModule.polled(); beatModule.tick(); runQueued(); }
   console.log('  ✓ a long run resets the count, a stop\'s exit starts nothing, a failed spawn is retried, exit kills it');
 })();
 
+// A second of 48 kHz stereo: zeros, or noise.
+function second(loud) {
+  var b = allocBuffer(48000 * 4);
+  if (loud) for (var i = 0; i < 48000 * 2; i++) b.writeInt16LE(Math.round((random() * 2 - 1) * 8000), i * 2);
+  return b;
+}
+
 (function () {
   setup();
   pollAndTick();
-  var c = spawned[0];
-  var zeros = allocBuffer(48000 * 4);
-  for (var s = 0; s <= 30; s++) { feed(zeros); beatModule.polled(); advance(1000); }
+  var c = spawned[0], zeros = second(false);
+  for (var s = 0; s < 4; s++) { feed(zeros); beatModule.polled(); advance(1000); }
+  assert.strictEqual(beatModule.silent(), false, 'not paused within 5 s');
+  for (s = 0; s < 2; s++) { feed(zeros); beatModule.polled(); advance(1000); }
+  assert.strictEqual(beatModule.silent(), true, '5 s of silence: the music is taken as paused');
+  for (s = 0; s <= 25; s++) { feed(zeros); beatModule.polled(); advance(1000); }
   assert.strictEqual(c.killedWith, 'SIGTERM', '30 s of silence: stopped');
+  assert.strictEqual(beatModule.silent(), true, 'and still paused while it rests');
   noLeaks('resting');
   advance(5000);
   pollAndTick();
   assert.strictEqual(spawned.length, 1, 'not again within a minute');
   for (var w = 0; w < 11; w++) { advance(5000); pollAndTick(); }
-  assert.strictEqual(spawned.length, 2, 'started again after a minute, music still playing');
+  assert.strictEqual(spawned.length, 2, 'a probe after a minute, music still playing');
   c = spawned[1];
-  for (s = 0; s <= 30; s++) { feed(zeros); beatModule.polled(); advance(1000); }
-  assert.strictEqual(c.killedWith, 'SIGTERM', 'silent again: stopped');
-  for (w = 0; w < 13; w++) { advance(5000); pollAndTick(); }
-  assert.strictEqual(spawned.length, 2, 'the second rest is two minutes');
+  for (s = 0; s <= 5; s++) { feed(zeros); beatModule.polled(); advance(1000); }
+  assert.strictEqual(c.killedWith, 'SIGTERM', 'the probe hears 5 s of silence: stopped');
   for (w = 0; w < 12; w++) { advance(5000); pollAndTick(); }
-  assert.strictEqual(spawned.length, 3, 'started again after two');
-  console.log('  ✓ 30 s of silence stops the capture for a minute, then two, and it starts again');
+  assert.strictEqual(spawned.length, 3, 'the next rest is a minute again, not longer');
+  // What was written after the last capture stopped is not in the new FIFO.
+  fifo.chunks = [];
+  feed(second(true));
+  assert.strictEqual(beatModule.silent(), false, 'sound on the probe: playing again');
+  for (s = 0; s < 10; s++) { feed(second(true)); beatModule.polled(); advance(1000); }
+  assert.strictEqual(spawned[2].killedWith, null, 'and it keeps listening');
+  console.log('  ✓ 5 s of silence is a pause; 30 s stops the capture for a minute, then a 5 s probe each minute until sound');
+})();
+
+(function () {
+  // The rest is not carried into the next screen saver.
+  setup();
+  pollAndTick();
+  var zeros = second(false);
+  for (var s = 0; s <= 30; s++) { feed(zeros); beatModule.polled(); advance(1000); }
+  assert.strictEqual(spawned[0].killedWith, 'SIGTERM');
+  env.since = 0;
+  advance(5000);
+  beatModule.tick();
+  assert.strictEqual(beatModule.silent(), false, 'the saver gone: no pause kept');
+  env.since = now;
+  pollAndTick();
+  assert.strictEqual(spawned.length, 2, 'the next saver listens at once');
+  console.log('  ✓ a rest for silence ends with the screen saver');
+})();
+
+(function () {
+  setup({ webos: '9.2.0' });
+  assert.strictEqual(beatModule.unavailable(), 'webos');
+  setup({ pcm: '' });
+  assert.strictEqual(beatModule.unavailable(), 'device');
+  setup();
+  assert.strictEqual(beatModule.unavailable(), null);
+  console.log('  ✓ a beat that cannot come says why: the webOS, or no capture device');
 })();
 
 (function () {

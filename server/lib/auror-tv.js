@@ -57,6 +57,8 @@ var saverState = null;
 var saverCheck = null;
 // The screen saver's start the TV was last switched off for, so it is not switched off twice for one.
 var saverActedOn = 0;
+// When a check last found music behind the screen saver.
+var musicSeenAt = 0;
 
 /**
  * @param {Object} opts
@@ -91,6 +93,7 @@ function init(opts) {
   network = { at: 0, value: null, waiting: null };
   saverState = opts.saverState || null;
   saverActedOn = 0;
+  musicSeenAt = 0;
   clearInterval(saverCheck);
   saverCheck = saverState ? setInterval(checkSaver, SAVER_CHECK_MS) : null;
   // The server's own sockets keep it running. Unref'd, a check left behind does not hold up an exit: on
@@ -250,8 +253,10 @@ function powerOff(cb) {
 function checkSaver() {
   if (!saverState || !control || !canPower()) return;
   saverState(function (s) {
-    if (!s || !s.since || !s.minutes || s.music || s.since === saverActedOn) return;
-    if (nowMs() - s.since < s.minutes * 60000) return;
+    if (!s || !s.since || !s.minutes || s.since === saverActedOn) return;
+    if (s.music) { musicSeenAt = nowMs(); return; }
+    // From when the music stopped, if it played: a song paused after two hours of saver does not switch the TV off at once.
+    if (nowMs() - Math.max(s.since, musicSeenAt) < s.minutes * 60000) return;
     saverActedOn = s.since;
     console.log('auror: ' + s.minutes + ' min of screen saver, switching the TV off');
     powerOff(function (r) {

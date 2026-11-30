@@ -2490,6 +2490,14 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   var shelfData = { jellyfin: null, jellyfinAt: 0, stats: null, statsAt: 0, immich: null, immichAt: 0, ha: null, haAt: 0 };
   var IMMICH_TTL_MS = 10 * 60000;
 
+  // AUROR: Mimus on the beat's line, saying why where the server cannot hear the song (lib/auror-beat).
+  function followBeatHelp() {
+    var never = data && data.beat && data.beat.unavailable;
+    if (never === 'webos') return t('home.set.followBeatNever', 'Not on this TV: the song is heard on webOS 6 only, where Mimus follows it');
+    if (never === 'device') return t('home.set.followBeatNoDevice', 'Not on this TV: it has no sound capture to hear the song from');
+    if (never === 'gave-up') return t('home.set.followBeatGaveUp', 'The song could not be heard, so Mimus keeps his own tempo until Glasshouse restarts');
+    return t('home.set.followBeatHelp', 'In the screen saver, in time with the song, on TVs that allow it');
+  }
   function look() { return (layout && layout.look) || { theme: 'auto', mascots: true, followBeat: true, saverBright: false, saverOff: 30, shelf: {} }; }
   function shelfOn(part) { return look().shelf[part] !== false; }
   // The view's own date, so the TV's time zone decides what this day is.
@@ -3152,7 +3160,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       // Only where the server can hear the song (lib/auror-beat); elsewhere Mimus keeps his own 120 BPM.
       rows.push({
         kind: 'switch', on: lk.followBeat !== false, label: t('home.set.followBeat', 'Mimus on the beat'),
-        help: t('home.set.followBeatHelp', 'In the screen saver, in time with the song, on TVs that allow it'),
+        help: followBeatHelp(),
         value: onText(lk.followBeat !== false), act: function () { setLook({ followBeat: lk.followBeat === false }); }
       });
       // Matters only where Mimus follows the beat: the AUROR saver without Immich's photos (lib/auror-beat

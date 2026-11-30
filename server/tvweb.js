@@ -1554,7 +1554,8 @@ var forgetHomeAssistant = function (cb) { cb(); };
 function aurorSaverState(cb) {
   var since = glasshouseHome.screenSaverSince(), minutes = glasshouseHome.layout().look.saverOff;
   if (!since || !minutes) return cb({ since: since, minutes: minutes, music: false });
-  glasshouseHome.musicPlaying(function (music) { cb({ since: since, minutes: minutes, music: music }); });
+  // A song the beat's capture hears paused is not playing (lib/auror-beat).
+  glasshouseHome.musicPlaying(function (music) { cb({ since: since, minutes: minutes, music: music && !aurorBeat.silent() }); });
 }
 
 function setupHomeAssistant() {

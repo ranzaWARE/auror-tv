@@ -1581,6 +1581,8 @@ function handleHomeRoute(req, res, u, pathname) {
         c.update = aurorUpdate.status();
         // AUROR: its power button and switching off after the screen saver go with allowPower.
         c.power = !!config.allowPower;
+        // Why Mimus cannot follow the beat on this TV, for its setting's line (lib/auror-beat).
+        c.beat = { unavailable: aurorBeat.unavailable() };
         c.saver = screensaversModule ? { mode: screensaversModule.screensaverMode(), level: screensaversModule.screensaverLevel(),
           available: !screensaversModule.heldBack() } : null;
       });
@@ -1602,11 +1604,17 @@ function handleHomeRoute(req, res, u, pathname) {
     if (pathname === '/api/home/bar-open') return reply({ ok: true, lgHomeUnder: homeModule.barOpened() });
     if (pathname === '/api/home/look') {
       var look = { ok: true, look: homeModule.layout().look, lang: homeModule.viewLang(), music: false, beat: null };
-      return homeModule.musicPlaying(function (music) {
-        look.music = music;
+      return homeModule.musicPlaying(function (playing) {
         // The AUROR screen saver asks every 5 s: the beat's capture runs only while it does (lib/auror-beat).
-        aurorBeat.polled(music);
-        if (music && aurorBeat.followed(look.look)) look.beat = aurorBeat.beat();
+        aurorBeat.polled(playing);
+        // A music app said to play that the capture hears silent is paused.
+        var music = look.music = playing && !aurorBeat.silent();
+        if (music && aurorBeat.followed(look.look)) {
+          look.beat = aurorBeat.beat();
+          // The saver stops asking for a beat that cannot come.
+          var never = aurorBeat.unavailable();
+          if (never) look.beatUnavailable = never;
+        }
         if (!music) return reply(look);
         // The song's title and artist, where the TV names them (lib/auror-song).
         aurorSong.read(function (song) {
@@ -1621,7 +1629,8 @@ function handleHomeRoute(req, res, u, pathname) {
      * children. Nor a poll: /api/home/look every 5 s starts and stops the capture.
      */
     if (pathname === '/api/home/look/beat') {
-      return reply({ ok: true, beat: aurorBeat.followed(homeModule.layout().look) ? aurorBeat.beat() : null });
+      return reply({ ok: true, beat: aurorBeat.followed(homeModule.layout().look) ? aurorBeat.beat() : null,
+        beatUnavailable: aurorBeat.unavailable() });
     }
     if (pathname === '/api/home/jellyfin') return homeModule.jellyfin.shelf(reply);
     if (pathname === '/api/home/jellyfin/status') return reply(homeModule.jellyfin.status());
