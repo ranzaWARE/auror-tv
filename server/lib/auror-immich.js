@@ -43,6 +43,8 @@ var SIZES = ['thumbnail', 'preview'];
 var MEMORIES_TTL_MS = 30 * 60000;
 var SAVER_TTL_MS = 60 * 60000;
 var SAVER_PHOTOS = 200;
+// Month buckets of an album's timeline asked at once.
+var BUCKETS_AT_ONCE = 3;
 
 var stateDir = '/var/lib/tvweb';
 var nowMs = Date.now;
@@ -52,16 +54,22 @@ var albumsCache = null;
 var albumCache = {};
 var memoriesCache = null;
 var saverCache = null;
+var requestTimeout = REQUEST_MS;
+// The screen saver's album, once Immich has said it is not there: the library shows meanwhile.
+var missingAlbum = null;
 
-function init(dir, now) {
+// requestMs: for tests, the wait for Immich's first answer.
+function init(dir, now, requestMs) {
   stateDir = dir;
   nowMs = now || Date.now;
+  requestTimeout = requestMs || REQUEST_MS;
   cfg = null;
   codes = {};
   albumsCache = null;
   albumCache = {};
   memoriesCache = null;
   saverCache = null;
+  missingAlbum = null;
 }
 
 function file() { return path.join(stateDir, CONFIG_FILE); }
@@ -124,17 +132,34 @@ function request(server, key, pathAndQuery, raw, headers, cb) {
     });
   });
   // A video's reply is read for as long as it plays: only the wait for its start is timed.
-  req.setTimeout(REQUEST_MS, function () { if (!done) { req.abort(); finish(new Error('timed out')); } });
+  req.setTimeout(requestTimeout, function () { if (!done) { req.abort(); finish(new Error('timed out')); } });
   req.on('error', function (e) { finish(e); });
   req.end(payload || undefined);
+}
+
+/*
+ * Node's error as a sentence for the settings and the phone, not
+ * "connect EHOSTUNREACH 192.168.1.20:2283"; the error itself goes to the log.
+ */
+function unreachable(err) {
+  var code = String((err && err.code) || ''), text = String((err && err.message) || '');
+  console.error('immich: ' + text);
+  if (code === 'ECONNREFUSED') return msg('srv.immich.connRefused', 'Immich refused the connection: is it running, and on that port?');
+  if (/^(EHOSTUNREACH|ENETUNREACH|EHOSTDOWN)$/.test(code)) return msg('srv.immich.noRoute', 'The TV cannot reach that address: is it on the same network?');
+  if (/^(ENOTFOUND|EAI_AGAIN)$/.test(code)) return msg('srv.immich.noName', 'That name is not known on the network: try the server\'s IP address');
+  if (code === 'ETIMEDOUT' || code === 'ECONNRESET' || text === 'timed out') return msg('srv.immich.slow', 'Immich did not answer in time');
+  if (/CERT|SELF_SIGNED|UNABLE_TO_VERIFY|ALTNAME/.test(code) || /certificate/i.test(text)) {
+    return msg('srv.immich.cert', 'The TV does not trust Immich\'s certificate: use its http:// address on the home network');
+  }
+  return msg('srv.immich.noAnswer', 'Immich did not answer');
 }
 
 function api(pathAndQuery, cb, post) {
   var c = config();
   if (!c) return cb(msg('srv.immich.none', 'Immich is not linked'));
   request(c.server, c.key, pathAndQuery, false, post ? { body: post } : null, function (err, status, body) {
-    if (err) return cb(msg('srv.immich.unreachable', 'Immich did not answer: {error}', { error: err.message }));
-    if (status === 401 || status === 403) return cb(msg('srv.immich.refused', 'Immich refused the API key: it needs album.read, asset.read and asset.view'), status);
+    if (err) return cb(unreachable(err));
+    if (status === 401 || status === 403) return cb(msg('srv.immich.refused', 'Immich refused the API key: it needs album.read, asset.read and asset.view, and memory.read for the memories'), status);
     if (status !== 200) return cb(msg('srv.immich.status', 'Immich answered {status}', { status: status }), status);
     cb(null, status, body);
   });
@@ -177,7 +202,9 @@ function album(id, cb) {
   var kept = albumCache[id];
   if (kept && nowMs() - kept.at < ALBUM_TTL_MS) return cb(kept.value);
   api('/albums/' + id, function (error, status, info) {
-    if (error) return cb({ ok: false, error: status === 404 || status === 400 ? msg('srv.immich.noAlbum', 'that album is not on Immich') : error });
+    // missing: Immich answered that it has no such album, not that it did not answer.
+    if (error && (status === 404 || status === 400)) return cb({ ok: false, missing: true, error: msg('srv.immich.noAlbum', 'that album is not on Immich') });
+    if (error) return cb({ ok: false, error: error });
     var order = info && info.order === 'asc' ? 'asc' : 'desc';
     function answer(assets) {
       var value = { ok: true, id: id, name: String((info && info.albumName) || ''), count: assets.length, assets: assets.slice(0, MAX_ASSETS) };
@@ -215,26 +242,47 @@ function timeline(id, order, cb) {
     if (error) return cb(error);
     var months = (isList(buckets) ? buckets : []).map(function (b) { return b && b.timeBucket; })
       .filter(function (b) { return typeof b === 'string' && /^[0-9TZ:.+-]{4,40}$/.test(b); });
-    var out = [];
-    (function next(i) {
-      if (i >= months.length || out.length >= MAX_ASSETS) return cb(null, out);
+    if (!months.length) return cb(null, []);
+    /*
+     * A few months at a time, each kept in its place: a month that fails is
+     * left out, not the album, which fails only when every month does.
+     */
+    var got = new Array(months.length), next = 0, running = 0, failed = 0, firstError = null, total = 0;
+    function take(i, b) {
+      var list = [];
+      if (isList(b)) {
+        b.forEach(function (a) {
+          if (a && UUID.test(String(a.id))) list.push(asset(a.id, a.type === 'VIDEO', a.localDateTime || a.fileCreatedAt, a.exifInfo && (a.exifInfo.city || a.exifInfo.country)));
+        });
+      } else if (b && isList(b.id)) {
+        // Columns: id[i], isImage[i] and the rest for the same asset.
+        b.id.forEach(function (aid, j) {
+          if (!UUID.test(String(aid))) return;
+          var place = (b.city && b.city[j]) || (b.country && b.country[j]) || null;
+          list.push(asset(aid, b.isImage && b.isImage[j] === false, (b.localDateTime && b.localDateTime[j]) || (b.fileCreatedAt && b.fileCreatedAt[j]), place));
+        });
+      }
+      got[i] = list;
+      total += list.length;
+    }
+    function pump() {
+      while (running < BUCKETS_AT_ONCE && next < months.length && total < MAX_ASSETS) ask(next++);
+      if (running) return;
+      if (failed === months.length) return cb(firstError);
+      if (failed) console.error('immich: ' + failed + ' of ' + months.length + ' months of album ' + id + ' did not load');
+      var out = [];
+      got.forEach(function (list) { if (list) out = out.concat(list); });
+      cb(null, out);
+    }
+    function ask(i) {
+      running++;
       api('/timeline/bucket' + base + '&timeBucket=' + encodeURIComponent(months[i]), function (err, st, b) {
-        if (err) return cb(err);
-        if (isList(b)) {
-          b.forEach(function (a) {
-            if (a && UUID.test(String(a.id))) out.push(asset(a.id, a.type === 'VIDEO', a.localDateTime || a.fileCreatedAt, a.exifInfo && (a.exifInfo.city || a.exifInfo.country)));
-          });
-        } else if (b && isList(b.id)) {
-          // Columns: id[i], isImage[i] and the rest for the same asset.
-          b.id.forEach(function (aid, j) {
-            if (!UUID.test(String(aid))) return;
-            var place = (b.city && b.city[j]) || (b.country && b.country[j]) || null;
-            out.push(asset(aid, b.isImage && b.isImage[j] === false, (b.localDateTime && b.localDateTime[j]) || (b.fileCreatedAt && b.fileCreatedAt[j]), place));
-          });
-        }
-        next(i + 1);
+        running--;
+        if (err) { failed++; firstError = firstError || err; } else take(i, b);
+        pump();
       });
-    })(0);
+    }
+    pump();
   }
 }
 
@@ -262,6 +310,8 @@ function memories(day, cb) {
   day = /^\d{4}-\d\d-\d\d$/.test(String(day || '')) ? day : today();
   if (memoriesCache && memoriesCache.day === day && nowMs() - memoriesCache.at < MEMORIES_TTL_MS) return cb(memoriesCache.value);
   api('/memories?for=' + day + '&type=on_this_day', function (error, status, list) {
+    // Not answering, as while Immich wakes with the TV, is asked again next time; a key without memory.read is kept.
+    if (error && status !== 401 && status !== 403) return cb({ ok: false, error: error });
     var out = [];
     (isList(list) ? list : []).forEach(function (m) {
       var all = m && isList(m.assets) ? m.assets : [];
@@ -305,15 +355,25 @@ function saverPhotos(cb) {
   }
   if (c.saverAlbum) {
     return album(c.saverAlbum, function (r) {
-      if (!r.ok) return done([], r.error);
-      done(r.assets.filter(function (a) { return !a.video; }).map(function (a) { return { id: a.id, date: a.date, place: a.place }; }));
+      if (r.ok) {
+        missingAlbum = null;
+        return done(r.assets.filter(function (a) { return !a.video; }).map(function (a) { return { id: a.id, date: a.date, place: a.place }; }));
+      }
+      if (!r.missing) return done([], r.error);
+      // The album gone from Immich: the library at random, and the settings say so.
+      if (missingAlbum !== c.saverAlbum) console.log('immich: the screen saver\'s album is not on Immich, the library meanwhile');
+      missingAlbum = c.saverAlbum;
+      random();
     });
   }
-  api('/search/random', function (error, status, list) {
-    if (error) return done([], error);
-    done((isList(list) ? list : []).filter(function (a) { return a && UUID.test(String(a.id)) && a.type !== 'VIDEO'; })
-      .map(function (a) { return { id: a.id, date: day(a.localDateTime || a.fileCreatedAt), place: placeOf(a) }; }));
-  }, { size: SAVER_PHOTOS, type: 'IMAGE', withExif: true });
+  random();
+  function random() {
+    api('/search/random', function (error, status, list) {
+      if (error) return done([], error);
+      done((isList(list) ? list : []).filter(function (a) { return a && UUID.test(String(a.id)) && a.type !== 'VIDEO'; })
+        .map(function (a) { return { id: a.id, date: day(a.localDateTime || a.fileCreatedAt), place: placeOf(a) }; }));
+    }, { size: SAVER_PHOTOS, type: 'IMAGE', withExif: true });
+  }
 }
 
 // The album the screen saver shows, or null for the library at random.
@@ -328,6 +388,7 @@ function setSaverAlbum(id, cb) {
   }
   cfg = null;
   saverCache = null;
+  missingAlbum = null;
   cb(status());
 }
 
@@ -382,7 +443,8 @@ function video(query, req, res) {
 function status() {
   var c = config();
   if (!c) return { ok: true, configured: false };
-  return { ok: true, configured: true, server: parseUrl(c.server).host, user: c.user, saverAlbum: c.saverAlbum };
+  return { ok: true, configured: true, server: parseUrl(c.server).host, user: c.user, saverAlbum: c.saverAlbum,
+    saverAlbumMissing: !!c.saverAlbum && c.saverAlbum === missingAlbum };
 }
 
 function pair(origin) {
@@ -419,9 +481,22 @@ function link(body, cb) {
   if (!server) return cb({ ok: false, error: msg('srv.home.jfServer', 'the server address is not valid') });
   if (!/^[A-Za-z0-9_\-+=\/.]{16,128}$/.test(key)) return cb({ ok: false, error: msg('srv.immich.key', 'that is not an Immich API key: make one in Immich, Account settings, API keys') });
   request(server, key, '/albums', false, null, function (err, st, list) {
-    if (err) return cb({ ok: false, error: msg('srv.immich.unreachable', 'Immich did not answer: {error}', { error: err.message }) });
-    if (st === 401 || st === 403) return cb({ ok: false, error: msg('srv.immich.refused', 'Immich refused the API key: it needs album.read, asset.read and asset.view') });
+    if (err) return cb({ ok: false, error: unreachable(err) });
+    if (st === 401 || st === 403) return cb({ ok: false, error: msg('srv.immich.refused', 'Immich refused the API key: it needs album.read, asset.read and asset.view, and memory.read for the memories') });
     if (st !== 200 || !isList(list)) return cb({ ok: false, error: msg('srv.immich.notImmich', 'that address did not answer as an Immich server; its port is usually 2283') });
+    // One album's cover asked for too: a key with album.read alone lists the albums but shows no picture.
+    var cover = null;
+    list.forEach(function (a) { if (!cover && a && UUID.test(String(a.albumThumbnailAssetId || ''))) cover = a.albumThumbnailAssetId; });
+    if (!cover) return keep(list.length);
+    request(server, key, '/assets/' + cover + '/thumbnail?size=thumbnail', true, null, function (e3, st3, pic) {
+      if (pic) pic.resume();
+      if (!e3 && (st3 === 401 || st3 === 403)) {
+        return cb({ ok: false, error: msg('srv.immich.noPictures', 'Immich lists the albums but shows this key no picture: it needs asset.read and asset.view') });
+      }
+      keep(list.length);
+    });
+  });
+  function keep(albumCount) {
     request(server, key, '/users/me', false, null, function (e2, st2, me) {
       var user = !e2 && st2 === 200 && me && typeof me.name === 'string' ? me.name : '';
       try {
@@ -435,10 +510,10 @@ function link(body, cb) {
       albumCache = {};
       memoriesCache = null;
       saverCache = null;
-      console.log('immich: linked from a phone' + (user ? ', user ' + user : '') + ', ' + list.length + ' albums');
-      cb({ ok: true, user: user, albums: list.length });
+      console.log('immich: linked from a phone' + (user ? ', user ' + user : '') + ', ' + albumCount + ' albums');
+      cb({ ok: true, user: user, albums: albumCount });
     });
-  });
+  }
 }
 
 function forget(cb) {
@@ -448,6 +523,7 @@ function forget(cb) {
   albumCache = {};
   memoriesCache = null;
   saverCache = null;
+  missingAlbum = null;
   cb({ ok: true, configured: false });
 }
 
