@@ -1909,8 +1909,11 @@ function handlePhotosPhone(req, res, u, pathname) {
   if (pathname === '/photos/upload' && req.method === 'POST') {
     if (!postGuard(req, res, 'image/jpeg', true)) return;
     return gallery.upload(req, String(q.kind || ''), String(q.id || ''), function (r) {
-      if (!r.ok) return refuseUpload(req, res, r.error, r.status || 400);
-      answer(r);
+      // Too big is cut off; full or busy is said once the body is in, so the phone reads it, not a lost connection.
+      if (!r.ok && (r.status === 413 || r.status === 411)) return refuseUpload(req, res, r.error, r.status);
+      if (r.ok || req.complete) return answer(r);
+      req.on('end', function () { answer(r); });
+      req.resume();
     });
   }
   if (/^\/photos\/(remove|use|settings)$/.test(pathname) && req.method === 'POST') {

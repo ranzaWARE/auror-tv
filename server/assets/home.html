@@ -3549,6 +3549,12 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     var rows = [{ kind: 'cycle', label: t('home.set.photosMode', 'Background'),
       help: g.count ? '' : t('home.set.photosNone', 'No photos yet: add some with the code below'),
       value: modeText[g.mode], act: function () { setGallery({ mode: modes[(modes.indexOf(g.mode) + 1) % modes.length] }); } }];
+    // A moving background in Home's own settings draws over the photo (lib/auror-gallery says so).
+    if (g.hidden) {
+      rows.push({ kind: 'info', label: t('home.set.photosHidden', 'Not shown'),
+        help: t('home.set.photosHiddenHelp', 'Switch the moving background off under Background on the web dashboard’s Home tab, or in the Glasshouse app'),
+        value: t('home.set.photosHiddenWhy', 'A moving background covers it') });
+    }
     var at = g.ids.indexOf(g.shown);
     if (g.mode === 'one' && g.count) {
       rows.push({ kind: 'cycle', label: t('home.set.photosWhich', 'Photo'), help: t('home.set.photosWhichHelp', 'OK for the next one, behind Home at once'),
