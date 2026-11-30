@@ -3212,13 +3212,23 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       }));
     }
     if (id === 'search') {
-      var tm = data.tmdb || { configured: false }, searchNow = layout.search === true;
+      var tm = data.tmdb || { configured: false }, searchNow = layout.search === true, fromLg = lgSearch();
+      // LG's search, blocked by the ad blocker, cannot be switched on: the switch says so, locked.
+      var blockedNow = !!layout.searchBlocked;
       var searchRows = [
-        { kind: 'switch', on: searchNow, label: t('home.search', 'Search'),
-          help: t('home.set.searchHelp', 'The magnifier over the Top Shelf; what is typed goes to TMDB and to the Jellyfin server'),
-          value: onText(searchNow), act: function () { setLayoutFlags({ search: !searchNow }); } },
-        { kind: 'info', label: 'TMDB', value: tm.configured ? t('home.set.tmdbLinked', 'Linked') : t('home.set.jfNone', 'Not linked') }
+        { kind: 'switch', on: searchNow && !blockedNow, locked: blockedNow, label: t('home.search', 'Search'),
+          help: fromLg ? t('home.set.searchHelpLg', 'The magnifier over the Top Shelf; what is typed goes to LG\u2019s search')
+            : t('home.set.searchHelp', 'The magnifier over the Top Shelf; what is typed goes to TMDB and to the Jellyfin server'),
+          value: blockedNow ? t('home.search.blockedTitle', 'Search is unavailable') : onText(searchNow),
+          act: blockedNow ? null : function () { setLayoutFlags({ search: !searchNow }); } },
+        { kind: 'cycle', label: t('home.set.searchFrom', 'Search with'),
+          help: fromLg ? t('home.set.searchFromLgHelp', 'LG\u2019s catalogue: the TV\u2019s apps, opened at the title')
+            : t('home.set.searchFromAurorHelp', 'Jellyfin, and where to watch in Italy from TMDB'),
+          value: fromLg ? t('home.set.searchFromLg', 'LG\u2019s search') : t('home.set.searchFromAuror', 'AUROR'),
+          act: function () { setLook({ searchFrom: fromLg ? 'auror' : 'lg' }); } }
       ];
+      if (fromLg) return searchRows;
+      searchRows.push({ kind: 'info', label: 'TMDB', value: tm.configured ? t('home.set.tmdbLinked', 'Linked') : t('home.set.jfNone', 'Not linked') });
       if (tm.configured) {
         searchRows.push({ kind: 'action', label: t('home.set.tmdbForget', 'Unlink TMDB'), help: t('home.set.jfForgetHelp', 'The key is removed from the TV'), value: '', act: forgetTmdb });
       }
@@ -3303,7 +3313,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
         '</span></div>';
     }).join('');
     if (cat.id === 'jellyfin') html += qrBox();
-    if (cat.id === 'search') html += tmdbQrBox();
+    if (cat.id === 'search' && !lgSearch()) html += tmdbQrBox();
     if (cat.id === 'photos') html += photosBox();
     if (cat.id === 'immich') html += immichQrBox();
     if (cat.id === 'ha') html += haQrBox();
@@ -7425,7 +7435,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     finder.commit = false;
     finder.okDown = false;
     $('query').value = '';
-    setStatus(t('home.search.ready', 'Films and series, in Jellyfin and on the services in Italy'));
+    setStatus(searchReady());
     showHits();
     applyFocus();
     startTyping();
@@ -7514,7 +7524,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     finder.loading = false;
     showHits();
     if (q.length < 2) {
-      return setStatus(t('home.search.ready', 'Films and series, in Jellyfin and on the services in Italy'));
+      return setStatus(searchReady());
     }
     finder.loading = true;
     setStatus(t('home.search.looking', 'Looking for \u201c{query}\u201d', { query: q }));
@@ -7526,7 +7536,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
         finder.query = null;
         finder.results = [];
         showHits();
-        return setStatus(t('home.search.failed', 'The search did not answer. It needs the TV online, and TMDB or Jellyfin linked in Settings, Search.'));
+        return setStatus(lgSearch() ? t('home.search.lgFailed', 'LG\u2019s search did not answer. It needs the TV online, and the ad blocker on Ads & telemetry or off.')
+          : t('home.search.failed', 'The search did not answer. It needs the TV online, and TMDB or Jellyfin linked in Settings, Search.'));
       }
       finder.results = r.results;
       finder.row = 0;
@@ -7534,6 +7545,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       showHits();
       committed();
       var n = r.results.length;
+      if (r.from === 'lg') return setStatus(lgSearchSaid(r, q, n));
       // AUROR: the deadline came first, TMDB failed, or TMDB is not linked
       // and only the library, if that, was searched.
       if (r.partial) {
@@ -7559,6 +7571,25 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
         setStatus(n === 1 ? t('home.search.foundOne', '1 title · where to watch: JustWatch') : t('home.search.found', '{n} titles · where to watch: JustWatch', { n: n }));
       }
     });
+  }
+
+  // AUROR: LG's search in place of AUROR's, chosen in Settings, Search (lib/home).
+  function lgSearch() { return look().searchFrom === 'lg'; }
+  function searchReady() {
+    return lgSearch() ? t('home.search.lgReady', 'Films and series on this TV\u2019s apps, from LG\u2019s search')
+      : t('home.search.ready', 'Films and series, in Jellyfin and on the services in Italy');
+  }
+  // LG's search's own lines, as Glasshouse words them.
+  function lgSearchSaid(r, q, n) {
+    if (!n) {
+      return r.elsewhere ? t('home.search.lgOnlyElsewhere', 'Nothing for \u201c{query}\u201d on this TV\u2019s apps. {n} more on apps it does not have.', { query: q, n: r.elsewhere })
+        : t('home.search.none', 'Nothing for \u201c{query}\u201d', { query: q });
+    }
+    if (r.elsewhere) {
+      return n === 1 ? t('home.search.lgFoundOneMore', '1 title on this TV\u2019s apps, {more} more on apps it does not have', { more: r.elsewhere })
+        : t('home.search.lgFoundMore', '{n} titles on this TV\u2019s apps, {more} more on apps it does not have', { n: n, more: r.elsewhere });
+    }
+    return n === 1 ? t('home.search.lgFoundOne', '1 title on this TV\u2019s apps') : t('home.search.lgFound', '{n} titles on this TV\u2019s apps', { n: n });
   }
 
   function committed() {

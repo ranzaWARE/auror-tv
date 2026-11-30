@@ -191,7 +191,7 @@ When the **Home Assistant API** is enabled and at least one entity is configured
 ## Search
 
 > [!WARNING]
-> **Sends queries to TMDB and the Jellyfin server:** Enabling **Search** sends what is typed to [TMDB](https://www.themoviedb.org) and to the Jellyfin server linked, and nowhere else; LG's search is not asked. It is **off by default** so nothing leaves the TV unless explicitly switched on.
+> **Sends queries to TMDB and the Jellyfin server, or to LG:** Enabling **Search** sends what is typed to [TMDB](https://www.themoviedb.org) and to the Jellyfin server linked, and nowhere else; LG's search is not asked unless chosen in its place (below), and then only LG's is. It is **off by default** so nothing leaves the TV unless explicitly switched on.
 
 When switched on, in **Settings › Search** on the TV or under **Home** on the web dashboard, **Search** adds a magnifier beside the theme switch and the settings, over the Top Shelf: **Up** from the rows reaches it. **OK** opens a search panel over the right of Glasshouse Home for films and series, typed on the TV's keyboard. Editing the query clears the previous titles immediately. Back closes the keyboard, then the panel, leaving the focus on the magnifier.
 
@@ -200,6 +200,8 @@ Each title says where it is to watch in Italy. Those in the Jellyfin library com
 TMDB needs an API key, free from themoviedb.org (**Settings › API**). **Settings › Search** on the TV shows a QR code: scanned with a phone on the same network, it opens a page that says how to get the key and takes it. The key is tried before it is kept, on the TV only, in `/var/lib/tvweb/tmdb.json`. Without it, only Jellyfin is searched.
 
 A search answers within nine seconds with what has arrived, and the line under the query says when some titles were too slow, when TMDB did not answer or no longer accepts the key (the Jellyfin titles are still listed), and when neither TMDB nor Jellyfin is linked. Titles are matched with and without accents, so the library's "Amelie" and TMDB's "Amélie" are one title.
+
+**Search with** in **Settings › Search** chooses LG's search in AUROR's place: the films and series LG's catalogue has on the TV's apps, from LG's cloud search service (`com.webos.service.nlpmanager` / `*.nextlgsdp.com`, the backend of LG's own Search app), each opened in its app at the title where the app allows it. TMDB and Jellyfin are then not asked. It needs the TV online and LG's search server (`gb.nextlgsdp.com` on a TV in the UK) reachable: where the ad blocker blocks that server, on **Everything** or through an uploaded hosts list, the magnifier is hidden and the **Search** switch is locked, with a note on the dashboard saying what blocks it. The switch keeps its setting, and search comes back when the blocker is set to **Ads & telemetry** or off, or with AUROR's search chosen again.
 
 ## Immich
 
