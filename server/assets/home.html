@@ -1258,6 +1258,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     x.open(method, url, true);
     // Search waits ten seconds server-side; a series launch can need three
     // detail reads before opening the app, and a DRM check two playlist reads.
+    // AUROR's search (lib/auror-search) answers by 9 s with what has arrived.
     x.timeout = timeout || (url === '/api/home/search' ? 12000 : url === '/api/home/search/open' || url === '/api/iptv/check' ? 20000 : 8000);
     if (body !== null) x.setRequestHeader('Content-Type', 'application/json');
     var sentAt = trace ? performance.now() : 0, traced = trace;
@@ -7533,9 +7534,21 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       showHits();
       committed();
       var n = r.results.length;
-      // Without TMDB only the library was searched.
-      if (r.tmdb === false) {
-        setStatus(t('home.search.jellyfinOnly', '{n} in Jellyfin. Link TMDB in Settings, Search, for the services in Italy too.', { n: n }));
+      // AUROR: the deadline came first, TMDB failed, or TMDB is not linked
+      // and only the library, if that, was searched.
+      if (r.partial) {
+        setStatus(n ? t('home.search.partial', 'Found in time: {n} · the rest was too slow · JustWatch', { n: n })
+          : t('home.search.slow', 'No answer in time for \u201c{query}\u201d. Try again in a moment.', { query: q }));
+      } else if (r.tmdbFailed && r.tmdbRefused) {
+        setStatus(n ? t('home.search.tmdbRefusedSome', '{n} in Jellyfin · TMDB did not accept the key: link it again in Settings, Search', { n: n })
+          : t('home.search.tmdbRefused', 'TMDB did not accept the key: link it again in Settings, Search'));
+      } else if (r.tmdbFailed) {
+        setStatus(n ? t('home.search.tmdbFailedSome', '{n} in Jellyfin · TMDB did not answer, so the services in Italy are missing', { n: n })
+          : t('home.search.tmdbFailed', 'TMDB did not answer. It needs the TV online.'));
+      } else if (r.tmdb === false) {
+        setStatus(r.jellyfin ? t('home.search.jellyfinOnly', '{n} in Jellyfin. Link TMDB in Settings, Search, for the services in Italy too.', { n: n })
+          : r.jellyfinLinked ? t('home.search.jellyfinFailed', 'Jellyfin did not answer. Link TMDB in Settings, Search, for the services in Italy too.')
+          : t('home.search.nothingLinked', 'Nothing to search with: link TMDB or Jellyfin in Settings, Search'));
       } else if (!n) {
         setStatus(r.elsewhere ? t('home.search.onlyElsewhere', 'Nothing for \u201c{query}\u201d to watch in Italy, {n} elsewhere', { query: q, n: r.elsewhere })
           : t('home.search.none', 'Nothing for \u201c{query}\u201d', { query: q }));
@@ -7621,7 +7634,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   function openHit() {
     if (finder.opening || finder.loading) return;
     var hit = finder.results[finder.row], app = hit && hit.apps[finder.col];
-    if (!app) return;
+    if (!app) return hit && toast(t('home.search.noApp', 'No app on this TV for this title'));
     finder.opening = true;
     var revision = finder.revision;
     // A series is looked up to its start first, which takes a second or two;
