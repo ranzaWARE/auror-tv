@@ -5085,7 +5085,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
    * asked again every few seconds while it is open (lib/auror-ha).
    */
   var HA_COLS = 4, HA_W = 384, HA_GAP = 40, HA_PITCH = 248, HA_VIEW_H = 760, HA_POLL_MS = 5000;
-  var ha = { open: false, list: [], place: '', chosen: true, col: 0, top: 0, poll: null, error: '', detail: null, cam: null, setTimer: null };
+  var ha = { open: false, list: [], place: '', chosen: true, col: 0, top: 0, poll: null, error: '', detail: null, cam: null, setTimer: null, modeTimer: null };
   var HA_ICONS = {
     climate: '<path d="M12 3v11.5"/><circle cx="12" cy="17.5" r="3.5"/><path d="M15 6h3M15 9.5h2"/>',
     power: '<path d="M9 17h6M10 20.5h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9V15h7v-1.1A6 6 0 0 0 12 3z"/>',
@@ -5109,7 +5109,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     var d = e.domain;
     if (e.state === 'unavailable' || e.state === 'unknown') return t('home.ha.unavailable', 'Unavailable');
     var on = e.state === 'on';
-    if (d === 'light') return on ? (e.brightness !== null ? t('home.ha.onAt', 'On · {n}%', { n: e.brightness }) : t('home.ha.on', 'On')) : t('home.ha.off', 'Off');
+    // A light's own words: Italian's luce takes the feminine.
+    if (d === 'light') return on ? (e.brightness !== null ? t('home.ha.lightOnAt', 'On · {n}%', { n: e.brightness }) : t('home.ha.lightOn', 'On')) : t('home.ha.lightOff', 'Off');
     if (d === 'binary_sensor' && /^(door|window|garage_door|opening)$/.test(e.deviceClass)) return on ? t('home.ha.open', 'Open') : t('home.ha.closed', 'Closed');
     if (d === 'binary_sensor' && /^(motion|occupancy|presence)$/.test(e.deviceClass)) return on ? t('home.ha.detected', 'Someone there') : t('home.ha.clear', 'Nobody');
     if (d === 'switch' || d === 'input_boolean' || d === 'fan' || d === 'binary_sensor') return on ? t('home.ha.on', 'On') : t('home.ha.off', 'Off');
@@ -5136,6 +5137,13 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     return actions[a] || a;
   }
 
+  // A reading as it reads: its number and unit, its own words, or Unavailable for none (an empty state is not 0).
+  function haSensorText(e) {
+    var s = e.state === null || e.state === undefined ? '' : String(e.state);
+    if (s === '' || s === 'unavailable' || s === 'unknown') return t('home.ha.unavailable', 'Unavailable');
+    return isNaN(+s) ? s : haNum(+s, e.unit ? ' ' + e.unit : '');
+  }
+
   function haTileHtml(e) {
     var icon = '<svg viewBox="0 0 24 24" aria-hidden="true">' + (HA_ICONS[e.group] || '') + '</svg>';
     if (e.group === 'dashboard') {
@@ -5146,8 +5154,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       return '<img class="hc" src="' + haCamUrl(e.id) + '" alt=""><div class="hshade"></div><span class="hi">' + icon + '</span>' +
         '<div class="hn">' + esc(e.name) + '</div><div class="hs">' + esc(haStateText(e)) + '</div>';
     }
-    var big = e.domain === 'climate' ? haNum(e.current, '°') : e.domain === 'sensor' ? haNum(isNaN(+e.state) ? null : +e.state, e.unit ? ' ' + e.unit : '') : '';
-    if (e.domain === 'sensor' && isNaN(+e.state)) big = e.state;
+    var big = e.domain === 'climate' ? haNum(e.current, '°') : e.domain === 'sensor' ? haSensorText(e) : '';
     return '<span class="hi">' + icon + '</span>' + (big ? '<div class="hb">' + esc(big) + '</div>' : '') +
       '<div class="hn">' + esc(e.name) + '</div><div class="hs">' + esc(e.domain === 'sensor' ? '' : haStateText(e)) + '</div>';
   }
@@ -5277,7 +5284,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
 
   function openHaDetail(id) {
     var e = haFind(id);
-    ha.detail = { id: id, target: e ? e.target : null };
+    ha.detail = { id: id, target: e ? e.target : null, mode: null };
     stageClass();
     renderHaDetail();
   }
@@ -5289,10 +5296,12 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     $('hdTarget').textContent = haNum(ha.detail.target !== null ? ha.detail.target : e.target, '°');
     $('hdNow').textContent = t('home.ha.now', 'Now {t}', { t: haNum(e.current, '°') }) + (e.humidity !== null ? ' · ' + haNum(e.humidity, '%') : '') +
       (e.action ? ' · ' + haActionText(e.action) : '');
-    $('hdModes').innerHTML = e.modes.map(function (m) { return '<span class="hm' + (m === e.state ? ' on' : '') + '">' + esc(haModeText(m)) + '</span>'; }).join('');
+    var mode = ha.detail.mode || e.state;
+    $('hdModes').innerHTML = e.modes.map(function (m) { return '<span class="hm' + (m === mode ? ' on' : '') + '">' + esc(haModeText(m)) + '</span>'; }).join('');
   }
 
-  // Up and Down move the temperature at once on screen; it is sent once they rest.
+  // Up and Down move the temperature at once on screen, Left and Right the mode; each is sent once they rest,
+  // so going from heating to cooling does not switch the air conditioning off on the way.
   function haDetailKey(k) {
     var e = haFind(ha.detail.id);
     if (!e) return;
@@ -5310,8 +5319,14 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       return;
     }
     if ((k === KEY.left || k === KEY.right) && e.modes.length) {
-      var at = e.modes.indexOf(e.state), to = e.modes[(at + (k === KEY.right ? 1 : e.modes.length - 1)) % e.modes.length];
-      haAct({ id: e.id, action: 'mode', value: to });
+      var at = e.modes.indexOf(ha.detail.mode || e.state), to = e.modes[(at + (k === KEY.right ? 1 : e.modes.length - 1)) % e.modes.length];
+      ha.detail.mode = to;
+      renderHaDetail();
+      clearTimeout(ha.modeTimer);
+      var modeOf = e.id, detail = ha.detail;
+      ha.modeTimer = setTimeout(function () {
+        haAct({ id: modeOf, action: 'mode', value: to }, function () { if (detail.mode === to) detail.mode = null; });
+      }, 900);
     }
   }
 

@@ -205,6 +205,32 @@ function view(s) {
   return v;
 }
 
+// The first pick's size, shared among the groups (firstPick).
+var FIRST_PICK = 40;
+
+function byPanelOrder(x, y) {
+  var order = GROUPS.map(function (g) { return g.id; });
+  return order.indexOf(x.group) - order.indexOf(y.group) || (x.name < y.name ? -1 : x.name > y.name ? 1 : 0);
+}
+
+/*
+ * With none chosen yet, FIRST_PICK taken a group at a time, one of each in
+ * turn: so many lights and readings do not crowd out heating and cameras.
+ */
+function firstPick(views) {
+  var byGroup = {};
+  views.slice().sort(byPanelOrder).forEach(function (v) { (byGroup[v.group] = byGroup[v.group] || []).push(v); });
+  var out = [];
+  for (var round = 0, added = true; added && out.length < FIRST_PICK; round++) {
+    added = false;
+    GROUPS.forEach(function (g) {
+      var list = byGroup[g.id];
+      if (list && list[round] && out.length < FIRST_PICK) { out.push(list[round]); added = true; }
+    });
+  }
+  return out;
+}
+
 /*
  * The entities chosen for the TV, in the panel's order, or with none chosen
  * yet, a first pick: heating, lights, covers, scenes, cameras and the usual
@@ -215,15 +241,13 @@ function states(cb) {
   if (!c) return cb({ ok: false, error: msg('srv.ha.none', 'Home Assistant is not linked') });
   allStates(function (error, list) {
     if (error) return cb({ ok: false, error: error });
-    var picked = c.chosen
-      ? list.filter(function (s) { return c.chosen.indexOf(s.entity_id) !== -1; })
-      : list.filter(function (s) {
+    var out = c.chosen
+      ? list.filter(function (s) { return c.chosen.indexOf(s.entity_id) !== -1; }).map(view)
+      : firstPick(list.filter(function (s) {
         var d = domainOf(s.entity_id);
         return SUGGESTED[d] || (d === 'sensor' && SENSOR_CLASSES[(s.attributes || {}).device_class]);
-      }).slice(0, 40);
-    var order = GROUPS.map(function (g) { return g.id; });
-    var out = picked.map(view);
-    out.sort(function (x, y) { return order.indexOf(x.group) - order.indexOf(y.group) || (x.name < y.name ? -1 : x.name > y.name ? 1 : 0); });
+      }).map(view));
+    out.sort(byPanelOrder);
     cb({ ok: true, place: c.place, chosen: !!c.chosen, entities: out });
   });
 }
