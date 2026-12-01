@@ -147,7 +147,13 @@ var steps = [
   function (next) {
     // Busy, then full: answered in words once the body is in, not a connection cut.
     var slow = http.request({ hostname: '127.0.0.1', port: port, method: 'POST', path: '/photos/upload?c=' + code + '&kind=photo',
-      headers: { 'Content-Type': 'image/jpeg', 'Content-Length': jpeg.length } }, function (res) { res.resume(); });
+      headers: { 'Content-Type': 'image/jpeg', 'Content-Length': jpeg.length } }, function (res) {
+      res.resume();
+      res.on('end', function () { slowDone = true; if (afterSlow) afterSlow(); });
+    });
+    var slowDone = false, afterSlow = null;
+    // The slow upload holds the gallery busy until its answer is sent: wait for that, not a fixed time.
+    function whenSlowDone(fn) { if (slowDone) fn(); else afterSlow = fn; }
     slow.on('error', function () {});
     slow.write(jpeg.slice(0, 10));
     setTimeout(function () {
@@ -155,7 +161,7 @@ var steps = [
         assert.strictEqual(s1, 409);
         assert.ok(/Another photo/.test(r1.error), r1.error);
         slow.end(jpeg.slice(10));
-        setTimeout(function () {
+        whenSlowDone(function () {
           var many = path.join(dir, 'auror-photos');
           for (var i = home.gallery.status().count; i < 60; i++) fs.writeFileSync(path.join(many, 'zz' + (1000 + i) + '-0000.jpg'), jpeg);
           // A body as large as a phone's photo, still being sent as the TV answers.
@@ -168,7 +174,7 @@ var steps = [
             ids = home.gallery.status().ids.slice();
             next();
           });
-        }, 50);
+        });
       });
     }, 50);
   },
