@@ -18,7 +18,8 @@ var UPDATE_REPO = 'ranzaWARE/auror-tv';
 // the installed version brings.
 var UPDATE_API = 'https://api.github.com/repos/' + UPDATE_REPO + '/releases?per_page=10';
 var WHATS_NEW_MAX = 5;
-var UPDATE_TARBALL = 'https://codeload.github.com/' + UPDATE_REPO + '/tar.gz/refs/tags/v';
+// AUROR: the server alone, which auror.yml attaches to each release, not the whole repository's tarball.
+var UPDATE_TARBALL = 'https://github.com/' + UPDATE_REPO + '/releases/download/v';
 // The Homebrew Channel package each release carries, and the manifest naming
 // its file and sha256 (.github/workflows/homebrew-channel.yml).
 var PACKAGE_ID = 'io.github.rorygallagher2024.lg-webos-dashboard';
@@ -423,7 +424,7 @@ function installUpdate(opts, cb) {
       try { mkdirp(stageDir); } catch (e) { return fail('could not create ' + stageDir + ': ' + e.message); }
       var gz = path.join(stageDir, 'release.tar.gz');
       console.log('update: downloading v' + ver);
-      fetch.download(UPDATE_TARBALL + ver, gz, {}, function (e2) {
+      fetch.download(UPDATE_TARBALL + ver + '/auror-server.tar.gz', gz, {}, function (e2) {
         if (e2) return fail(e2.message);
 
         var gzBuf;
@@ -450,7 +451,7 @@ function installUpdate(opts, cb) {
               return fail('the downloaded release declares v' + decl + ', not v' + ver);
             }
 
-            var files = listFiles(src), installed = [], bad = null;
+            var files = listFiles(src), installed = [], added = [], bad = null;
             rmrf(prevDir, function () {
               for (var i = 0; i < files.length; i++) {
                 var rel = files[i];
@@ -461,12 +462,19 @@ function installUpdate(opts, cb) {
                     var keep = path.join(prevDir, rel);
                     mkdirp(path.dirname(keep));
                     copyFile(dst, keep);
+                  } else {
+                    added.push(rel);
                   }
                   installFile(path.join(src, rel), dst, isExecutable(rel));
                   installed.push(rel);
                 } catch (e) { bad = rel + ': ' + e.message; break; }
               }
-              if (bad) return fail('could not install ' + bad + ' (v' + currentVersion + ' is in .previous)');
+              // Stopped partway: the files copied so far are put back, so the
+              // next start does not load old and new mixed.
+              if (bad) {
+                var back = putBack(installed, added);
+                return fail('could not install ' + bad + (back ? ' (v' + currentVersion + ' put back)' : ' (v' + currentVersion + ' is in .previous)'));
+              }
 
               if (fs.existsSync(BOOT_HOOK) && fs.existsSync(path.join(src, '50-tvweb.sh'))) {
                 try {
@@ -498,6 +506,25 @@ function installUpdate(opts, cb) {
       });
     });
   });
+}
+
+/*
+ * After an install stopped partway: each file it replaced back from
+ * .previous, each it added removed. False if one could not be.
+ */
+function putBack(installed, added) {
+  var ok = true;
+  for (var i = 0; i < installed.length; i++) {
+    var rel = installed[i], dst = path.join(installDir, rel);
+    try {
+      if (added.indexOf(rel) !== -1) { if (fs.existsSync(dst)) fs.unlinkSync(dst); }
+      else installFile(path.join(prevDir, rel), dst, isExecutable(rel));
+    } catch (e) {
+      console.error('update: could not put ' + rel + ' back: ' + e.message);
+      ok = false;
+    }
+  }
+  return ok;
 }
 
 function rollbackUpdate(opts, cb) {
@@ -557,6 +584,7 @@ module.exports = {
   installUpdate: installUpdate,
   isBusy: isBusy,
   rollbackUpdate: rollbackUpdate,
+  putBack: putBack,
   scheduleUpdateChecks: scheduleUpdateChecks,
   setAutoCheck: setAutoCheck,
   verNewer: verNewer,

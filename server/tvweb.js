@@ -1554,7 +1554,8 @@ var forgetHomeAssistant = function (cb) { cb(); };
 function aurorSaverState(cb) {
   var since = glasshouseHome.screenSaverSince(), minutes = glasshouseHome.layout().look.saverOff;
   if (!since || !minutes) return cb({ since: since, minutes: minutes, music: false });
-  glasshouseHome.musicPlaying(function (music) { cb({ since: since, minutes: minutes, music: music }); });
+  // A song the beat's capture hears paused is not playing (lib/auror-beat).
+  glasshouseHome.musicPlaying(function (music) { cb({ since: since, minutes: minutes, music: music && !aurorBeat.silent() }); });
 }
 
 function setupHomeAssistant() {
@@ -2721,16 +2722,21 @@ if (!CLI_MODE) {
   // AUROR: the Wi-Fi state, sleep timer, switching off and SSH on its Home (lib/auror-tv),
   // and switching off after the screen saver.
   aurorTv.init({ luna: luna, control: doControl, sshkeys: sshKeys, stateDir: __dirname,
-    saverState: glasshouseHome ? aurorSaverState : null });
+    saverState: glasshouseHome ? aurorSaverState : null, canPower: function () { return !!CONFIG.allowPower; } });
   aurorHa.init({ stateDir: __dirname, control: doControl });
   aurorWake.init({ stateDir: __dirname, control: doControl });
   aurorSong.init({ luna: luna });
   // AUROR: the song's beat for Mimus in its screen saver, heard from the audio output (lib/auror-beat).
   if (glasshouseHome) aurorBeat.init({ home: glasshouseHome, screensavers: screensavers, webosVersion: telemetry.detectWebosVersion() });
   // AUROR: its own releases, installed with the TV off or at night (lib/auror-autoupdate).
-  require('./lib/auror-autoupdate').start({
+  var aurorAutoUpdate = require('./lib/auror-autoupdate');
+  aurorAutoUpdate.start({
     updater: updater, config: CONFIG, control: doControl, writeSettings: routes.writeSettings,
+    version: TVWEB_VERSION, stateFile: path.join(__dirname, 'auror-update.json'),
     tvOff: function () { var p = liveState.state.snapshot().power; return !!p && p.systemOn === false; }
+  });
+  liveState.state.onChange(function (ev) {
+    if (ev.group === 'power' && ev.key === 'systemOn' && typeof ev.value === 'boolean') aurorAutoUpdate.powerChanged(ev.value);
   });
 }
 

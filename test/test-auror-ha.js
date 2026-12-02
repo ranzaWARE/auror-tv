@@ -63,7 +63,7 @@ function fakeRes(cb) {
   return r;
 }
 
-var server, launched = [], steps = [];
+var server, launched = [], steps = [], clock = 1000000;
 function step(name, fn) { steps.push([name, fn]); }
 function codeOf(r) { return /c=([0-9a-f]+)/.exec(r.url)[1]; }
 function ids(r) { return r.entities.map(function (e) { return e.id; }); }
@@ -112,7 +112,22 @@ step('before anything is chosen, a first pick: no locks, no odd sensors, the pan
       current: 20.5, target: 21, min: 7, max: 30, step: 0.5, modes: ['off', 'heat', 'auto'], action: 'heating', humidity: null });
     assert.strictEqual(r.entities[1].brightness, 50);
     assert.strictEqual(r.entities[5].unit, '°C');
-    done();
+    // A house with fifty lights: heating and the camera still in the first pick, shared among the groups.
+    var lights = [];
+    for (var i = 0; i < 50; i++) lights.push({ entity_id: 'light.l' + (i < 10 ? '0' : '') + i, state: 'off', attributes: { friendly_name: 'Light ' + i } });
+    var before = STATES.slice();
+    STATES.unshift.apply(STATES, lights);
+    clock += 3000;
+    ha.states(function (r2) {
+      STATES.length = 0;
+      STATES.push.apply(STATES, before);
+      assert.strictEqual(r2.entities.length, 40);
+      ['climate.living', 'cover.garage', 'scene.movie', 'sensor.outside', 'camera.door'].forEach(function (id) {
+        assert.ok(ids(r2).indexOf(id) !== -1, id + ' kept among 50 lights');
+      });
+      clock += 3000;
+      done();
+    });
   });
 });
 
@@ -213,7 +228,7 @@ step('linked again to the same server, the choice is kept; unlinking removes the
 
 stand.listen(0, '127.0.0.1', function () {
   server = 'http://127.0.0.1:' + stand.address().port;
-  ha.init({ stateDir: dir, control: function (cmd, value, cb) { launched.push(value); cb({ ok: cmd === 'launchUrl' }); } });
+  ha.init({ stateDir: dir, now: function () { return clock; }, control: function (cmd, value, cb) { launched.push(value); cb({ ok: cmd === 'launchUrl' }); } });
   (function next(i) {
     if (i >= steps.length) {
       stand.close();

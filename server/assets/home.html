@@ -1072,7 +1072,9 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   var TOP = ['btnSearch', 'btnNet', 'btnTimer', 'btnTheme', 'btnSettings', 'btnPower'];
   // Classes a button keeps beside its focus: the network's state, the timer running.
   var topExtra = {};
-  function topShown(i) { return TOP[i] !== 'btnSearch' || searchOn(); }
+  function topShown(i) { return TOP[i] === 'btnSearch' ? searchOn() : TOP[i] !== 'btnPower' || powerOn(); }
+  // AUROR: with config.json's allowPower off, Home offers no switching off.
+  function powerOn() { return !data || data.power !== false; }
   function topStep(from, dc) {
     for (var i = from + dc; i >= 0 && i < TOP.length; i += dc) if (topShown(i)) return i;
     return from;
@@ -1258,6 +1260,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     x.open(method, url, true);
     // Search waits ten seconds server-side; a series launch can need three
     // detail reads before opening the app, and a DRM check two playlist reads.
+    // AUROR's search (lib/auror-search) answers by 9 s with what has arrived.
     x.timeout = timeout || (url === '/api/home/search' ? 12000 : url === '/api/home/search/open' || url === '/api/iptv/check' ? 20000 : 8000);
     if (body !== null) x.setRequestHeader('Content-Type', 'application/json');
     var sentAt = trace ? performance.now() : 0, traced = trace;
@@ -2487,6 +2490,14 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   var shelfData = { jellyfin: null, jellyfinAt: 0, stats: null, statsAt: 0, immich: null, immichAt: 0, ha: null, haAt: 0 };
   var IMMICH_TTL_MS = 10 * 60000;
 
+  // AUROR: Mimus on the beat's line, saying why where the server cannot hear the song (lib/auror-beat).
+  function followBeatHelp() {
+    var never = data && data.beat && data.beat.unavailable;
+    if (never === 'webos') return t('home.set.followBeatNever', 'Not on this TV: the song is heard on webOS 6 only, where Mimus follows it');
+    if (never === 'device') return t('home.set.followBeatNoDevice', 'Not on this TV: it has no sound capture to hear the song from');
+    if (never === 'gave-up') return t('home.set.followBeatGaveUp', 'The song could not be heard, so Mimus keeps his own tempo until Glasshouse restarts');
+    return t('home.set.followBeatHelp', 'In the screen saver, in time with the song, on TVs that allow it');
+  }
   function look() { return (layout && layout.look) || { theme: 'auto', mascots: true, followBeat: true, saverBright: false, saverOff: 30, shelf: {} }; }
   function shelfOn(part) { return look().shelf[part] !== false; }
   // The view's own date, so the TV's time zone decides what this day is.
@@ -2554,6 +2565,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
             kind: jf.state === 'resume' ? t('home.jf.resume', 'Jellyfin · Continue watching') : t('home.jf.latest', 'Jellyfin · Recently added') };
         }
         if (jf && jf.state === 'offline') return brandShelf(it, '', t('home.jf.offline', 'Server not reachable · Press OK to open the app'));
+        if (jf && jf.state === 'refused') return brandShelf(it, '', t('home.jf.refused', 'Jellyfin no longer accepts the key · Link it again in Settings, Jellyfin'));
         if (jf && jf.state === 'empty') return brandShelf(it, '', t('home.jf.empty', 'Nothing new on the server · Press OK to open'));
       }
       // Immich: this day in years past, from its memories, else its name.
@@ -2579,7 +2591,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
         if (readings.length) return { mode: 'stats', kind: hs.place ? t('home.ha.shelf', 'Home Assistant · {place}', { place: hs.place }) : 'Home Assistant', list: readings };
       }
       if (it.id === DASHBOARD_APP && shelfOn('glasshouse') && shelfData.stats) {
-        return { mode: 'stats', kind: t('home.stats.title', 'Glasshouse · The TV now'), stats: shelfData.stats };
+        return { mode: 'stats', kind: t('home.stats.title', 'AUROR · The TV now'), stats: shelfData.stats };
       }
       var lastApp = layout.showLastOn !== false && lastOn.kind === 'app' && lastOn.appId === it.id;
       return brandShelf(it, lastApp ? t('home.now.lastOpened', 'Last opened') : '', open);
@@ -2621,7 +2633,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     // More apps: what is in it, in AUROR's colours.
     if (it.folder) {
       return { mode: 'brand', theme: themeName, kind: kind, name: it.title, hint: hint, file: null, icon: null,
-        about: t('home.folder.about', '{n} apps kept off the row, all a press of OK away.', { n: it.folder.length }),
+        about: it.folder.length === 1 ? t('home.folder.aboutOne', '1 app kept off the row, a press of OK away.')
+          : t('home.folder.about', '{n} apps kept off the row, all a press of OK away.', { n: it.folder.length }),
         glow: ['#F5A000', '#7A4B8F'], initial: String(it.folder.length) };
     }
     var file = brandFile(it);
@@ -2674,7 +2687,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
         (value === null ? '' : '<small>' + esc(unit) + '</small>') + '</div></div>';
     }
     return stat(t('home.stats.soc', 'SoC'), st.temp, ' °C') + stat(t('home.stats.cpu', 'CPU'), st.cpu, ' %') +
-      stat(t('home.stats.memory', 'Memory'), st.mem, ' %') + stat(t('home.stats.wifi', 'Wi-Fi'), st.wifi, ' dBm');
+      // No Wi-Fi reading on a cable: left out, not a dash for good.
+      stat(t('home.stats.memory', 'Memory'), st.mem, ' %') + (st.wifi === null ? '' : stat(t('home.stats.wifi', 'Wi-Fi'), st.wifi, ' dBm'));
   }
 
   // The guide open: the programme in focus, its time and what it is about, where Glasshouse's strip has them.
@@ -2734,8 +2748,14 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     shelfRest = setTimeout(loadShelfData, SHELF_REST_MS);
   }
 
+  // AUROR: nothing asked for while Home is hidden behind an app; it asks again as it comes back.
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) return;
+    clearTimeout(shelfRest);
+    loadShelfData();
+  });
   function loadShelfData() {
-    if (!data || !layout || state.top >= 0 || state.bar >= 0 || settings.open) return;
+    if (!data || !layout || document.hidden || state.top >= 0 || state.bar >= 0 || settings.open) return;
     var kind = rowKey(), it = items(kind)[colOf(kind)];
     if (!it || kind !== 'app') return;
     var now = Date.now();
@@ -2777,6 +2797,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
         renderShelf();
       });
       // Readings move on while the focus stays.
+      clearTimeout(shelfRest);
       shelfRest = setTimeout(loadShelfData, STATS_TTL_MS);
     }
   }
@@ -2867,7 +2888,9 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     themeName = cur.name;
     stageClass();
     renderShelf();
-
+    // A mascot crossing now takes the new theme's colours.
+    var crossing = $('mascot').firstChild;
+    if (crossing && crossing.src) crossing.src = crossing.src.replace(/-(dark|light)\.gif$/, '-' + themeName + '.gif');
   }
 
   function saveThemeOverride(o) {
@@ -2926,8 +2949,9 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   }
 
   /*
-   * The sleep timer runs on the server, so it goes on in an app. OK goes
-   * 30, 60, 90 and 120 minutes, then off; the button shows what is left.
+   * The sleep timer is LG's own, set by the server (lib/auror-tv), so it
+   * goes on in an app and is the one the dashboard shows. OK goes 30, 60, 90
+   * and 120 minutes, then off; the button shows what is left.
    */
   var sleepEnds = 0;
   function takeSleep(r) {
@@ -3047,8 +3071,13 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   // photos: the same for the page AUROR's photos are added from; gallery and ssh, what the server said of each.
   // editing: the owner's name is being typed, with the TV's keyboard up.
   var settings = { open: false, cat: 0, side: true, row: {}, rows: [], busy: '', pairUrl: null, pairError: '', pairAt: 0, poll: null,
-    tmdb: { url: null, error: '', at: 0 }, photos: { url: null, error: '' }, gallery: null, ssh: null, editing: false,
-    immich: { url: null, error: '', at: 0 }, ha: { url: null, error: '' } };
+    tmdb: { url: null, error: '', at: 0 }, photos: { url: null, error: '', at: 0 }, gallery: null, ssh: null, editing: false,
+    immich: { url: null, error: '', at: 0 }, ha: { url: null, error: '', at: 0 } };
+  // AUROR: a phone's code lapses ten minutes after it was last asked for
+  // (thirty for photos and Home Assistant), so its page asks again while it
+  // stays open; the server keeps the same code, and the QR code stays put.
+  var CODE_RENEW_MS = 4 * 60000;
+  function codeDue(at) { return Date.now() - at > CODE_RENEW_MS; }
   var SET_CATS = [
     { id: 'look', label: t('home.set.look', 'Look'),
       desc: t('home.set.lookDesc', 'Home’s theme and the screen saver. Automatic: light from sunrise to sunset where the weather’s place is set on the dashboard, else from 06:00 to 17:00.') },
@@ -3084,10 +3113,10 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       var saverOn = !!(saver && (saver.mode === 'auror' || saver.mode === 'auror-immich'));
       var photosOn = !!(saver && saver.mode === 'auror-immich'), im = data.immich || {};
       var rows = [{
-        kind: 'text', label: t('home.set.name', 'Your name'), help: t('home.set.nameHelp', 'For the greeting over the Top Shelf. OK, then the TV’s keyboard'),
+        kind: 'text', label: t('home.set.name', 'Your name'), help: t('home.set.nameHelp', 'For the greeting at the top left. OK, then the TV’s keyboard'),
         value: lk.name || '—', act: startNameEdit
       }, {
-        kind: 'cycle', label: t('home.set.theme', 'Theme'), help: t('home.set.themeHelp', 'The button on Home changes it until the next switch'),
+        kind: 'cycle', label: t('home.set.theme', 'Theme'), help: t('home.set.themeHelp', 'The button on Home changes it until the next sunrise or sunset, or 06:00 or 17:00 with no place set for the weather'),
         value: themeText[lk.theme], act: function () { setLook({ theme: themes[(themes.indexOf(lk.theme) + 1) % themes.length] }); }
       }, {
         kind: 'switch', on: !hour12, label: t('home.set.clock24', '24-hour clock'), help: t('home.set.clock24Help', 'The TV’s own setting: Home, the screen savers and LG’s menus follow it'),
@@ -3109,10 +3138,13 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
           if (photosOn) {
             var albums = settings.immichAlbums || [], chosen = null;
             albums.forEach(function (a) { if (a.id === im.saverAlbum) chosen = a; });
+            // An album chosen and gone from Immich shows the library meanwhile; one not listed yet waits for the list.
+            var albumGone = im.saverAlbum && !chosen && (im.saverAlbumMissing || settings.immichAlbums);
             rows.push({
               kind: 'cycle', label: t('home.set.saverAlbum', 'Screen saver album'),
               help: t('home.set.saverAlbumHelp', 'Or the whole library, at random'),
-              value: chosen ? chosen.name : t('home.set.saverLibrary', 'Whole library'),
+              value: chosen ? chosen.name : albumGone ? t('home.set.saverAlbumGone', 'Album not found: the whole library meanwhile')
+                : im.saverAlbum ? '…' : t('home.set.saverLibrary', 'Whole library'),
               act: function () {
                 var ids = [null].concat(albums.map(function (a) { return a.id; }));
                 setSaverAlbum(ids[(ids.indexOf(chosen ? chosen.id : null) + 1) % ids.length]);
@@ -3128,7 +3160,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       });
       // The TV switched off after that long on the screen saver, unless music plays behind it (lib/auror-tv).
       var offSteps = [15, 30, 60, 120, 0], offNow = typeof lk.saverOff === 'number' ? lk.saverOff : 30;
-      rows.push({
+      if (powerOn()) rows.push({
         kind: 'cycle', label: t('home.set.saverOff', 'Switch the TV off after'),
         help: t('home.set.saverOffHelp', 'Of screen saver. Not while music plays, as on Spotify'),
         value: offNow ? t('home.set.minutes', '{n} min', { n: offNow }) : t('home.set.never', 'Never'),
@@ -3143,7 +3175,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       // Only where the server can hear the song (lib/auror-beat); elsewhere Mimus keeps his own 120 BPM.
       rows.push({
         kind: 'switch', on: lk.followBeat !== false, label: t('home.set.followBeat', 'Mimus on the beat'),
-        help: t('home.set.followBeatHelp', 'In the screen saver, in time with the song, on TVs that allow it'),
+        help: followBeatHelp(),
         value: onText(lk.followBeat !== false), act: function () { setLook({ followBeat: lk.followBeat === false }); }
       });
       // Matters only where Mimus follows the beat: the AUROR saver without Immich's photos (lib/auror-beat
@@ -3211,13 +3243,23 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       }));
     }
     if (id === 'search') {
-      var tm = data.tmdb || { configured: false }, searchNow = layout.search === true;
+      var tm = data.tmdb || { configured: false }, searchNow = layout.search === true, fromLg = lgSearch();
+      // LG's search, blocked by the ad blocker, cannot be switched on: the switch says so, locked.
+      var blockedNow = !!layout.searchBlocked;
       var searchRows = [
-        { kind: 'switch', on: searchNow, label: t('home.search', 'Search'),
-          help: t('home.set.searchHelp', 'The magnifier over the Top Shelf; what is typed goes to TMDB and to the Jellyfin server'),
-          value: onText(searchNow), act: function () { setLayoutFlags({ search: !searchNow }); } },
-        { kind: 'info', label: 'TMDB', value: tm.configured ? t('home.set.tmdbLinked', 'Linked') : t('home.set.jfNone', 'Not linked') }
+        { kind: 'switch', on: searchNow && !blockedNow, locked: blockedNow, label: t('home.search', 'Search'),
+          help: fromLg ? t('home.set.searchHelpLg', 'The magnifier over the Top Shelf; what is typed goes to LG\u2019s search')
+            : t('home.set.searchHelp', 'The magnifier over the Top Shelf; what is typed goes to TMDB and to the Jellyfin server'),
+          value: blockedNow ? t('home.search.blockedTitle', 'Search is unavailable') : onText(searchNow),
+          act: blockedNow ? null : function () { setLayoutFlags({ search: !searchNow }); } },
+        { kind: 'cycle', label: t('home.set.searchFrom', 'Search with'),
+          help: fromLg ? t('home.set.searchFromLgHelp', 'LG\u2019s catalogue: the TV\u2019s apps, opened at the title')
+            : t('home.set.searchFromAurorHelp', 'Jellyfin, and where to watch in Italy from TMDB'),
+          value: fromLg ? t('home.set.searchFromLg', 'LG\u2019s search') : t('home.set.searchFromAuror', 'AUROR'),
+          act: function () { setLook({ searchFrom: fromLg ? 'auror' : 'lg' }); } }
       ];
+      if (fromLg) return searchRows;
+      searchRows.push({ kind: 'info', label: 'TMDB', value: tm.configured ? t('home.set.tmdbLinked', 'Linked') : t('home.set.jfNone', 'Not linked') });
       if (tm.configured) {
         searchRows.push({ kind: 'action', label: t('home.set.tmdbForget', 'Unlink TMDB'), help: t('home.set.jfForgetHelp', 'The key is removed from the TV'), value: '', act: forgetTmdb });
       }
@@ -3240,7 +3282,9 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     if (id === 'more') {
       var up = data.update || { auto: false };
       var autoRow = { kind: 'switch', on: !!up.auto, label: t('home.set.autoUpdate', 'Automatic updates'),
-        help: up.available ? t('home.set.autoUpdateNew', 'v{version} is out: it goes in with the TV off or at night', { version: up.latest })
+        help: up.error ? t('home.set.autoUpdateFailed', 'The last try did not go in: {error}', { error: up.error })
+          : up.skipped ? t('home.set.autoUpdateSkipped', 'v{version} was rolled back: it goes in again only with Update now', { version: up.skipped })
+          : up.available ? t('home.set.autoUpdateNew', 'v{version} is out: it goes in with the TV off or at night', { version: up.latest })
           : t('home.set.autoUpdateHelp', 'New AUROR releases go in with the TV off or at night'),
         value: onText(!!up.auto), act: function () { setAutoUpdate(!up.auto); } };
       var nowRow = { kind: 'link', label: t('home.set.updateNow', 'Update now'),
@@ -3300,7 +3344,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
         '</span></div>';
     }).join('');
     if (cat.id === 'jellyfin') html += qrBox();
-    if (cat.id === 'search') html += tmdbQrBox();
+    if (cat.id === 'search' && !lgSearch()) html += tmdbQrBox();
     if (cat.id === 'photos') html += photosBox();
     if (cat.id === 'immich') html += immichQrBox();
     if (cat.id === 'ha') html += haQrBox();
@@ -3371,7 +3415,10 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     if (SET_CATS[i].id === 'photos') {
       requestPhotosPair();
       loadGallery();
-      settings.poll = setInterval(loadGallery, 4000);
+      settings.poll = setInterval(function () {
+        if (settings.photos.url && codeDue(settings.photos.at)) requestPhotosPair();
+        loadGallery();
+      }, 4000);
       return;
     }
     if (SET_CATS[i].id === 'ssh') return loadSsh();
@@ -3393,9 +3440,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     settings.poll = setInterval(pollJellyfin, 3000);
   }
 
-  function requestPair() {
-    settings.pairUrl = null;
-    settings.pairError = '';
+  function requestPair(renew) {
+    if (!renew) { settings.pairUrl = null; settings.pairError = ''; }
     postJson('/api/home/jellyfin/pair', {}, function (r) {
       if (r && r.ok && r.url) { settings.pairUrl = r.url; settings.pairAt = Date.now(); }
       else settings.pairError = (r && r.error) || t('home.set.jfNoCode', 'No code: the TV did not answer');
@@ -3403,9 +3449,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     });
   }
 
-  function requestTmdbPair() {
-    settings.tmdb.url = null;
-    settings.tmdb.error = '';
+  function requestTmdbPair(renew) {
+    if (!renew) { settings.tmdb.url = null; settings.tmdb.error = ''; }
     postJson('/api/home/search/pair', {}, function (r) {
       if (r && r.ok && r.url) { settings.tmdb.url = r.url; settings.tmdb.at = Date.now(); }
       else settings.tmdb.error = (r && r.error) || t('home.set.jfNoCode', 'No code: the TV did not answer');
@@ -3414,6 +3459,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   }
 
   function pollTmdb() {
+    if (settings.tmdb.url && codeDue(settings.tmdb.at)) requestTmdbPair(true);
     getJson('/api/home/search/status', function (r) {
       if (!r || !r.ok || !data) return;
       if (r.configured === !!(data.tmdb && data.tmdb.configured)) return;
@@ -3443,6 +3489,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
 
   // Linked from the phone: the rows and the shelf follow.
   function pollJellyfin() {
+    if (settings.pairUrl && codeDue(settings.pairAt)) requestPair(true);
     getJson('/api/home/jellyfin/status', function (r) {
       if (!r || !r.ok || !data) return;
       var was = data.jellyfin || {};
@@ -3502,6 +3549,12 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     var rows = [{ kind: 'cycle', label: t('home.set.photosMode', 'Background'),
       help: g.count ? '' : t('home.set.photosNone', 'No photos yet: add some with the code below'),
       value: modeText[g.mode], act: function () { setGallery({ mode: modes[(modes.indexOf(g.mode) + 1) % modes.length] }); } }];
+    // A moving background in Home's own settings draws over the photo (lib/auror-gallery says so).
+    if (g.hidden) {
+      rows.push({ kind: 'info', label: t('home.set.photosHidden', 'Not shown'),
+        help: t('home.set.photosHiddenHelp', 'Switch the moving background off under Background on the web dashboard’s Home tab, or in the Glasshouse app'),
+        value: t('home.set.photosHiddenWhy', 'A moving background covers it') });
+    }
     var at = g.ids.indexOf(g.shown);
     if (g.mode === 'one' && g.count) {
       rows.push({ kind: 'cycle', label: t('home.set.photosWhich', 'Photo'), help: t('home.set.photosWhichHelp', 'OK for the next one, behind Home at once'),
@@ -3529,7 +3582,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
 
   function requestPhotosPair() {
     postJson('/api/home/gallery/pair', {}, function (r) {
-      if (r && r.ok && r.url) { settings.photos.url = r.url; settings.photos.error = ''; }
+      if (r && r.ok && r.url) { settings.photos.url = r.url; settings.photos.error = ''; settings.photos.at = Date.now(); }
       else { settings.photos.url = null; settings.photos.error = (r && r.error) || t('home.set.jfNoCode', 'No code: the TV did not answer'); }
       renderSettings();
     });
@@ -3564,7 +3617,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
         value: settings.busy === 'ssh' ? t('home.set.switching', 'Switching…') : onText(s.enabled), act: function () { setSsh(!s.enabled); } },
       { kind: 'info', label: t('home.set.sshRunning', 'Server'), value: s.running ? t('home.set.sshListening', 'Listening on port 22') : t('home.set.off', 'Off') },
       { kind: 'info', label: t('home.set.sshSignIn', 'Sign-in'), value: signIn,
-        help: s.passwordNow ? t('home.set.sshPasswordHelp', 'The Homebrew Channel’s password is alpine unless changed: add a key in the Glasshouse app to switch it off') : '' }
+        help: !s.passwordNow ? '' : s.passwordAfterReboot === false ? t('home.set.sshPasswordUntilRestart', 'A key is in place: the password stops letting in once the TV restarts')
+          : t('home.set.sshPasswordHelp', 'The Homebrew Channel’s password is alpine unless changed. A key added on the web dashboard’s Server tab, which needs a token in config.json, switches it off once the TV restarts.') }
     ];
     if (net && net.ip) rows.push({ kind: 'info', label: t('home.set.sshAddress', 'Address'), value: 'root@' + net.ip });
     return rows;
@@ -3584,7 +3638,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     renderSettings();
     postJson('/api/home/ssh', { on: on }, function (r) {
       settings.busy = '';
-      if (!r || !r.ok) toast(t('home.set.sshFailed', 'SSH did not change'), r && r.error);
+      if (!r || !r.ok) { toast(t('home.set.sshFailed', 'SSH did not change'), r && r.error); loadSsh(); }
       else settings.ssh = r;
       renderSettings();
     });
@@ -3619,13 +3673,14 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
 
   function requestHaPair() {
     postJson('/api/home/ha/pair', {}, function (r) {
-      if (r && r.ok && r.url) { settings.ha.url = r.url; settings.ha.error = ''; }
+      if (r && r.ok && r.url) { settings.ha.url = r.url; settings.ha.error = ''; settings.ha.at = Date.now(); }
       else { settings.ha.url = null; settings.ha.error = (r && r.error) || t('home.set.jfNoCode', 'No code: the TV did not answer'); }
       renderSettings();
     });
   }
 
   function pollHa() {
+    if (settings.ha.url && codeDue(settings.ha.at)) requestHaPair();
     getJson('/api/home/ha/status', function (r) {
       if (!r || !r.ok || !data) return;
       var was = data.ha || {};
@@ -3684,9 +3739,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       '<div class="qd">' + esc(t('home.set.immichQrDesc', 'Scan the code: the server address and an API key are entered on the phone, not with the remote. The key stays on the TV only.')) + '</div></div></div>';
   }
 
-  function requestImmichPair() {
-    settings.immich.url = null;
-    settings.immich.error = '';
+  function requestImmichPair(renew) {
+    if (!renew) { settings.immich.url = null; settings.immich.error = ''; }
     postJson('/api/home/immich/pair', {}, function (r) {
       if (r && r.ok && r.url) { settings.immich.url = r.url; settings.immich.at = Date.now(); }
       else settings.immich.error = (r && r.error) || t('home.set.jfNoCode', 'No code: the TV did not answer');
@@ -3696,6 +3750,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
 
   // Linked from the phone: the tile comes into the row with the catalogue.
   function pollImmich() {
+    if (settings.immich.url && codeDue(settings.immich.at)) requestImmichPair(true);
     getJson('/api/home/immich/status', function (r) {
       if (!r || !r.ok || !data) return;
       var was = data.immich || {};
@@ -4731,7 +4786,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     var inputs = !!(data && layout && !state.arranging && (items('dev').length || items('rec').length || jfRow.items.length));
     $('stage').className = (state.arranging ? 'arranging' : '') + (recents.open ? ' recents' : '') + (themeName === 'light' ? ' light' : '') +
       (settings.open ? ' settings' : '') + (faultShown ? ' fault' : '') + (inputs ? ' inputs' : '') +
-      (finder.open ? ' finding' : '') + (finder.typing ? ' typing' : '') + (searchOn() ? '' : ' no-search') + (folder.open ? ' folder' : '') +
+      (finder.open ? ' finding' : '') + (finder.typing ? ' typing' : '') + (searchOn() ? '' : ' no-search') + (powerOn() ? '' : ' no-power') + (folder.open ? ' folder' : '') +
       (photos.open ? ' photos' : '') + (photos.viewer ? ' viewing' : '') +
       (ha.open ? ' ha' : '') + (ha.detail ? ' ha-detail' : '') + (ha.cam ? ' ha-cam' : '') +
       (!layout || layout.showClock === false ? ' no-clock' : '') + (layout && layout.showAppLabels === false ? ' no-app-labels' : '') + (cardsOn() ? ' cards' : '') + (layout && layout.focusPulse === true ? ' pulse' : '') +
@@ -4999,6 +5054,16 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       return showInfo();
     }
     stopSlide();
+    // A video that cannot play says so, and one that has ended can be played again.
+    if (!v.aurorHooked) {
+      v.aurorHooked = true;
+      v.addEventListener('error', function () {
+        if (!photos.playing) return;
+        stopVideo();
+        toast(t('home.immich.videoFailed', 'That video does not play here'), t('home.immich.videoFailedSub', 'Immich did not send it, or the TV cannot play its format'));
+      });
+      v.addEventListener('ended', function () { stopVideo(); showInfo(); });
+    }
     photos.playing = true;
     v.src = '/api/home/immich/video?id=' + encodeURIComponent(a.id);
     v.play();
@@ -5039,7 +5104,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
    * asked again every few seconds while it is open (lib/auror-ha).
    */
   var HA_COLS = 4, HA_W = 384, HA_GAP = 40, HA_PITCH = 248, HA_VIEW_H = 760, HA_POLL_MS = 5000;
-  var ha = { open: false, list: [], place: '', chosen: true, col: 0, top: 0, poll: null, error: '', detail: null, cam: null, setTimer: null };
+  var ha = { open: false, list: [], place: '', chosen: true, col: 0, top: 0, poll: null, error: '', detail: null, cam: null, setTimer: null, modeTimer: null };
   var HA_ICONS = {
     climate: '<path d="M12 3v11.5"/><circle cx="12" cy="17.5" r="3.5"/><path d="M15 6h3M15 9.5h2"/>',
     power: '<path d="M9 17h6M10 20.5h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9V15h7v-1.1A6 6 0 0 0 12 3z"/>',
@@ -5063,7 +5128,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     var d = e.domain;
     if (e.state === 'unavailable' || e.state === 'unknown') return t('home.ha.unavailable', 'Unavailable');
     var on = e.state === 'on';
-    if (d === 'light') return on ? (e.brightness !== null ? t('home.ha.onAt', 'On · {n}%', { n: e.brightness }) : t('home.ha.on', 'On')) : t('home.ha.off', 'Off');
+    // A light's own words: Italian's luce takes the feminine.
+    if (d === 'light') return on ? (e.brightness !== null ? t('home.ha.lightOnAt', 'On · {n}%', { n: e.brightness }) : t('home.ha.lightOn', 'On')) : t('home.ha.lightOff', 'Off');
     if (d === 'binary_sensor' && /^(door|window|garage_door|opening)$/.test(e.deviceClass)) return on ? t('home.ha.open', 'Open') : t('home.ha.closed', 'Closed');
     if (d === 'binary_sensor' && /^(motion|occupancy|presence)$/.test(e.deviceClass)) return on ? t('home.ha.detected', 'Someone there') : t('home.ha.clear', 'Nobody');
     if (d === 'switch' || d === 'input_boolean' || d === 'fan' || d === 'binary_sensor') return on ? t('home.ha.on', 'On') : t('home.ha.off', 'Off');
@@ -5090,6 +5156,13 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     return actions[a] || a;
   }
 
+  // A reading as it reads: its number and unit, its own words, or Unavailable for none (an empty state is not 0).
+  function haSensorText(e) {
+    var s = e.state === null || e.state === undefined ? '' : String(e.state);
+    if (s === '' || s === 'unavailable' || s === 'unknown') return t('home.ha.unavailable', 'Unavailable');
+    return isNaN(+s) ? s : haNum(+s, e.unit ? ' ' + e.unit : '');
+  }
+
   function haTileHtml(e) {
     var icon = '<svg viewBox="0 0 24 24" aria-hidden="true">' + (HA_ICONS[e.group] || '') + '</svg>';
     if (e.group === 'dashboard') {
@@ -5100,8 +5173,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       return '<img class="hc" src="' + haCamUrl(e.id) + '" alt=""><div class="hshade"></div><span class="hi">' + icon + '</span>' +
         '<div class="hn">' + esc(e.name) + '</div><div class="hs">' + esc(haStateText(e)) + '</div>';
     }
-    var big = e.domain === 'climate' ? haNum(e.current, '°') : e.domain === 'sensor' ? haNum(isNaN(+e.state) ? null : +e.state, e.unit ? ' ' + e.unit : '') : '';
-    if (e.domain === 'sensor' && isNaN(+e.state)) big = e.state;
+    var big = e.domain === 'climate' ? haNum(e.current, '°') : e.domain === 'sensor' ? haSensorText(e) : '';
     return '<span class="hi">' + icon + '</span>' + (big ? '<div class="hb">' + esc(big) + '</div>' : '') +
       '<div class="hn">' + esc(e.name) + '</div><div class="hs">' + esc(e.domain === 'sensor' ? '' : haStateText(e)) + '</div>';
   }
@@ -5231,7 +5303,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
 
   function openHaDetail(id) {
     var e = haFind(id);
-    ha.detail = { id: id, target: e ? e.target : null };
+    ha.detail = { id: id, target: e ? e.target : null, mode: null };
     stageClass();
     renderHaDetail();
   }
@@ -5243,10 +5315,12 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     $('hdTarget').textContent = haNum(ha.detail.target !== null ? ha.detail.target : e.target, '°');
     $('hdNow').textContent = t('home.ha.now', 'Now {t}', { t: haNum(e.current, '°') }) + (e.humidity !== null ? ' · ' + haNum(e.humidity, '%') : '') +
       (e.action ? ' · ' + haActionText(e.action) : '');
-    $('hdModes').innerHTML = e.modes.map(function (m) { return '<span class="hm' + (m === e.state ? ' on' : '') + '">' + esc(haModeText(m)) + '</span>'; }).join('');
+    var mode = ha.detail.mode || e.state;
+    $('hdModes').innerHTML = e.modes.map(function (m) { return '<span class="hm' + (m === mode ? ' on' : '') + '">' + esc(haModeText(m)) + '</span>'; }).join('');
   }
 
-  // Up and Down move the temperature at once on screen; it is sent once they rest.
+  // Up and Down move the temperature at once on screen, Left and Right the mode; each is sent once they rest,
+  // so going from heating to cooling does not switch the air conditioning off on the way.
   function haDetailKey(k) {
     var e = haFind(ha.detail.id);
     if (!e) return;
@@ -5264,8 +5338,14 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       return;
     }
     if ((k === KEY.left || k === KEY.right) && e.modes.length) {
-      var at = e.modes.indexOf(e.state), to = e.modes[(at + (k === KEY.right ? 1 : e.modes.length - 1)) % e.modes.length];
-      haAct({ id: e.id, action: 'mode', value: to });
+      var at = e.modes.indexOf(ha.detail.mode || e.state), to = e.modes[(at + (k === KEY.right ? 1 : e.modes.length - 1)) % e.modes.length];
+      ha.detail.mode = to;
+      renderHaDetail();
+      clearTimeout(ha.modeTimer);
+      var modeOf = e.id, detail = ha.detail;
+      ha.modeTimer = setTimeout(function () {
+        haAct({ id: modeOf, action: 'mode', value: to }, function () { if (detail.mode === to) detail.mode = null; });
+      }, 900);
     }
   }
 
@@ -7422,7 +7502,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     finder.commit = false;
     finder.okDown = false;
     $('query').value = '';
-    setStatus(t('home.search.ready', 'Films and series, in Jellyfin and on the services in Italy'));
+    setStatus(searchReady());
     showHits();
     applyFocus();
     startTyping();
@@ -7511,7 +7591,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     finder.loading = false;
     showHits();
     if (q.length < 2) {
-      return setStatus(t('home.search.ready', 'Films and series, in Jellyfin and on the services in Italy'));
+      return setStatus(searchReady());
     }
     finder.loading = true;
     setStatus(t('home.search.looking', 'Looking for \u201c{query}\u201d', { query: q }));
@@ -7523,7 +7603,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
         finder.query = null;
         finder.results = [];
         showHits();
-        return setStatus(t('home.search.failed', 'The search did not answer. It needs the TV online, and TMDB or Jellyfin linked in Settings, Search.'));
+        return setStatus(lgSearch() ? t('home.search.lgFailed', 'LG\u2019s search did not answer. It needs the TV online, and the ad blocker on Ads & telemetry or off.')
+          : t('home.search.failed', 'The search did not answer. It needs the TV online, and TMDB or Jellyfin linked in Settings, Search.'));
       }
       finder.results = r.results;
       finder.row = 0;
@@ -7531,9 +7612,22 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       showHits();
       committed();
       var n = r.results.length;
-      // Without TMDB only the library was searched.
-      if (r.tmdb === false) {
-        setStatus(t('home.search.jellyfinOnly', '{n} in Jellyfin. Link TMDB in Settings, Search, for the services in Italy too.', { n: n }));
+      if (r.from === 'lg') return setStatus(lgSearchSaid(r, q, n));
+      // AUROR: the deadline came first, TMDB failed, or TMDB is not linked
+      // and only the library, if that, was searched.
+      if (r.partial) {
+        setStatus(n ? t('home.search.partial', 'Found in time: {n} · the rest was too slow · JustWatch', { n: n })
+          : t('home.search.slow', 'No answer in time for \u201c{query}\u201d. Try again in a moment.', { query: q }));
+      } else if (r.tmdbFailed && r.tmdbRefused) {
+        setStatus(n ? t('home.search.tmdbRefusedSome', '{n} in Jellyfin · TMDB did not accept the key: link it again in Settings, Search', { n: n })
+          : t('home.search.tmdbRefused', 'TMDB did not accept the key: link it again in Settings, Search'));
+      } else if (r.tmdbFailed) {
+        setStatus(n ? t('home.search.tmdbFailedSome', '{n} in Jellyfin · TMDB did not answer, so the services in Italy are missing', { n: n })
+          : t('home.search.tmdbFailed', 'TMDB did not answer. It needs the TV online.'));
+      } else if (r.tmdb === false) {
+        setStatus(r.jellyfin ? t('home.search.jellyfinOnly', '{n} in Jellyfin. Link TMDB in Settings, Search, for the services in Italy too.', { n: n })
+          : r.jellyfinLinked ? t('home.search.jellyfinFailed', 'Jellyfin did not answer. Link TMDB in Settings, Search, for the services in Italy too.')
+          : t('home.search.nothingLinked', 'Nothing to search with: link TMDB or Jellyfin in Settings, Search'));
       } else if (!n) {
         setStatus(r.elsewhere ? t('home.search.onlyElsewhere', 'Nothing for \u201c{query}\u201d to watch in Italy, {n} elsewhere', { query: q, n: r.elsewhere })
           : t('home.search.none', 'Nothing for \u201c{query}\u201d', { query: q }));
@@ -7544,6 +7638,25 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
         setStatus(n === 1 ? t('home.search.foundOne', '1 title · where to watch: JustWatch') : t('home.search.found', '{n} titles · where to watch: JustWatch', { n: n }));
       }
     });
+  }
+
+  // AUROR: LG's search in place of AUROR's, chosen in Settings, Search (lib/home).
+  function lgSearch() { return look().searchFrom === 'lg'; }
+  function searchReady() {
+    return lgSearch() ? t('home.search.lgReady', 'Films and series on this TV\u2019s apps, from LG\u2019s search')
+      : t('home.search.ready', 'Films and series, in Jellyfin and on the services in Italy');
+  }
+  // LG's search's own lines, as Glasshouse words them.
+  function lgSearchSaid(r, q, n) {
+    if (!n) {
+      return r.elsewhere ? t('home.search.lgOnlyElsewhere', 'Nothing for \u201c{query}\u201d on this TV\u2019s apps. {n} more on apps it does not have.', { query: q, n: r.elsewhere })
+        : t('home.search.none', 'Nothing for \u201c{query}\u201d', { query: q });
+    }
+    if (r.elsewhere) {
+      return n === 1 ? t('home.search.lgFoundOneMore', '1 title on this TV\u2019s apps, {more} more on apps it does not have', { more: r.elsewhere })
+        : t('home.search.lgFoundMore', '{n} titles on this TV\u2019s apps, {more} more on apps it does not have', { n: n, more: r.elsewhere });
+    }
+    return n === 1 ? t('home.search.lgFoundOne', '1 title on this TV\u2019s apps') : t('home.search.lgFound', '{n} titles on this TV\u2019s apps', { n: n });
   }
 
   function committed() {
@@ -7619,7 +7732,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   function openHit() {
     if (finder.opening || finder.loading) return;
     var hit = finder.results[finder.row], app = hit && hit.apps[finder.col];
-    if (!app) return;
+    if (!app) return hit && toast(t('home.search.noApp', 'No app on this TV for this title'));
     finder.opening = true;
     var revision = finder.revision;
     // A series is looked up to its start first, which takes a second or two;

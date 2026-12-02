@@ -16,8 +16,9 @@
  * lib/fetch's curl or wget, whose certificates are the TV's own and newer
  * than node 0.12's.
  *
- * The same calls as lib/home-search, which this stands in for: find, open,
- * blocked (never: LG is not asked).
+ * The same calls as lib/home-search, LG's search, which Settings, Search
+ * can choose in its place (lib/home): find, open, blocked (never: LG is not
+ * asked).
  *
  * Strict ES5: runs on node 0.12.
  */
@@ -41,6 +42,9 @@ var QUERY_TTL_MS = 30 * 60000;
 var QUERY_MAX = 50;
 var CODE_TTL_MS = 10 * 60000;
 var JELLYFIN_APP = /jellyfin/i;
+// A search answers by then with what has arrived: the view gives up at 12 s,
+// and one curl alone may take 10 s and be tried again on the other family.
+var DEADLINE_MS = 9000;
 
 /*
  * A service's name, as JustWatch gives it and as the TV lists its app, cut
@@ -85,6 +89,12 @@ var codes = {};
 // What the last search offered: only those can be opened.
 var listed = {};
 var generation = 0;
+var deadlineMs = DEADLINE_MS;
+// Answers the search in progress when a newer one starts: the view drops it
+// by its own count, but an unanswered request keeps one of the browser's few
+// connections to the TV until it times out.
+/** @type {?function(): void} */
+var overtake = null;
 
 function init(opts) {
   opts = opts || {};
@@ -96,6 +106,8 @@ function init(opts) {
   launchFn = opts.launch || null;
   if (opts.opened) openedFn = opts.opened;
   if (opts.enabled) enabledFn = opts.enabled;
+  deadlineMs = opts.deadlineMs || DEADLINE_MS;
+  overtake = null;
   cfg = null;
   details = {};
   queries = {};
@@ -127,8 +139,26 @@ function config() {
 
 function isArray(v) { return Object.prototype.toString.call(v) === '[object Array]'; }
 
+// Accented Latin letters as their plain ones, so "Amélie" and "Amelie" are one title.
+var ACCENTED = '\u00e0\u00e1\u00e2\u00e3\u00e4\u00e5\u00e7\u00e8\u00e9\u00ea\u00eb\u00ec\u00ed\u00ee\u00ef\u00f1' +
+  '\u00f2\u00f3\u00f4\u00f5\u00f6\u00f8\u00f9\u00fa\u00fb\u00fc\u00fd\u00ff' +
+  '\u0101\u0103\u0105\u0107\u010d\u010f\u0111\u0113\u0117\u0119\u011b\u011f\u012b\u0131\u0142' +
+  '\u0144\u0148\u014d\u0151\u0159\u015b\u015f\u0161\u0165\u016b\u016f\u0171\u017a\u017c\u017e';
+var PLAIN = 'aaaaaaceeeeiiiin' + 'oooooouuuuyy' + 'aaaccddeeeegiil' + 'nnoorssstuuuzzz';
+// Spaces, punctuation and symbols, and combining accents; letters of any script stay.
+var NOT_LETTERS = /[\s\x00-\x2f\x3a-\x40\x5b-\x60\x7b-\x7f\u00a0-\u00bf\u00d7\u00f7\u0300-\u036f\u2000-\u206f\u3000-\u303f\uff01-\uff0f\uff1a-\uff20]+/g;
+
+function fold(s) {
+  var out = '';
+  for (var i = 0; i < s.length; i++) {
+    var k = ACCENTED.indexOf(s.charAt(i));
+    out += k === -1 ? s.charAt(i) : PLAIN.charAt(k);
+  }
+  return out.replace(/\u00e6/g, 'ae').replace(/\u0153/g, 'oe').replace(/\u00df/g, 'ss');
+}
+
 function squash(s) {
-  return String(s || '').toLowerCase().replace(/\+/g, 'plus').replace(/[^a-z0-9]+/g, '');
+  return fold(String(s || '').toLowerCase()).replace(/\+/g, 'plus').replace(NOT_LETTERS, '');
 }
 
 function serviceKey(name) {
@@ -137,19 +167,40 @@ function serviceKey(name) {
   return s;
 }
 
-// The TV's apps by service: { primevideo: { id, title, icon } }.
+/*
+ * The TV's apps by service: { primevideo: { id, title, icon } }. Where two
+ * share a service the one named just that wins, then the shorter name:
+ * YouTube over YouTube Kids, RaiPlay over RaiPlay Sound.
+ */
 function appsByService(apps) {
-  var out = {};
+  var out = {}, rank = {};
   (apps || []).forEach(function (a) {
-    var k = serviceKey(a.title);
-    if (k && !out[k]) out[k] = { id: a.id, title: a.title, icon: a.icon ? '/api/home/icon?id=' + encodeURIComponent(a.id) : null };
+    var name = squash(a.title), k = serviceKey(a.title);
+    if (!k) return;
+    var r = (name === k ? 0 : 1000) + name.length;
+    if (rank.hasOwnProperty(k) && rank[k] <= r) return;
+    rank[k] = r;
+    out[k] = { id: a.id, title: a.title, icon: a.icon ? '/api/home/icon?id=' + encodeURIComponent(a.id) : null };
   });
   return out;
 }
 
+/*
+ * lib/fetch says a refusal in words, "api.themoviedb.org returned 401 for
+ * /3/...": the status, from what is left once the address, key and query
+ * included, is taken out. 0 when TMDB was not reached or gave no status.
+ */
+function refusedWith(err, url) {
+  if (!err || /** @type {any} */ (err).offline) return 0;
+  var where = url.replace(/^https?:\/\/[^\/]+/, '');
+  var m = /\b([45]\d\d)\b/.exec(String(err.message).split(where).join(''));
+  return m ? +m[1] : 0;
+}
+
+// cb(err, body, status): status is TMDB's refusal, as 401 for a key it does not take.
 function tmdb(c, pathAndQuery, cb) {
   var url = API + pathAndQuery + (pathAndQuery.indexOf('?') === -1 ? '?' : '&') + 'api_key=' + c.key;
-  getJson(url, function (err, body) { cb(err || null, body || null); });
+  getJson(url, function (err, body) { cb(err || null, body || null, refusedWith(err, url)); });
 }
 
 function yearOf(date) {
@@ -204,22 +255,27 @@ function fromTmdb(d, kind, apps) {
   };
 }
 
-function tmdbFind(query, apps, cb) {
+/*
+ * cb(titles): null without a key, false with { refused } when TMDB failed.
+ * sofar is filled title by title, for an answer the deadline cuts short.
+ */
+function tmdbFind(query, apps, cb, sofar) {
   var c = config();
   if (!c) return cb(null);
   var asked = squash(query), hit = queries[asked];
-  if (hit && nowMs() - hit.at < QUERY_TTL_MS) return found(null, hit.value);
+  if (hit && nowMs() - hit.at < QUERY_TTL_MS) return found(null, hit.value, 0);
   tmdb(c, '/search/multi?language=' + LANGUAGE + '&region=' + REGION + '&include_adult=false&query=' + encodeURIComponent(query), found);
-  function found(err, body) {
-    if (err || !body || !isArray(body.results)) return cb(err ? false : []);
+  function found(err, body, status) {
+    if (err) return cb(false, { refused: status === 401 });
+    if (!body || !isArray(body.results)) return cb([]);
     if (!hit) keep(queries, asked, body, QUERY_MAX);
     var wanted = body.results.filter(function (r) { return r && (r.media_type === 'movie' || r.media_type === 'tv') && r.id; }).slice(0, TITLES);
-    var out = new Array(wanted.length), left = wanted.length;
+    var left = wanted.length;
     if (!left) return cb([]);
     wanted.forEach(function (r, i) {
       detail(c, r.media_type, r.id, function (d) {
-        out[i] = d ? fromTmdb(d, r.media_type, apps) : null;
-        if (--left === 0) cb(out.filter(Boolean));
+        sofar[i] = d ? fromTmdb(d, r.media_type, apps) : null;
+        if (--left === 0) cb(sofar.filter(Boolean));
       });
     });
   }
@@ -230,54 +286,89 @@ function jellyfinFind(query, cb) {
   jellyfin.search(query, function (items) { cb(items); });
 }
 
-// The same title in the library: by the TMDB id Jellyfin keeps, else by name and year.
+/*
+ * The same title in the library: by the TMDB id Jellyfin keeps, else by name
+ * and year. The kind first, since TMDB numbers films and series apart.
+ */
 function sameTitle(item, hit) {
-  if (item.tmdb && String(item.tmdb) === String(hit.tmdb)) return true;
   if (item.kind !== hit.kind) return false;
+  if (item.tmdb && String(item.tmdb) === String(hit.tmdb)) return true;
   var name = squash(item.title);
   if (name !== squash(hit.title) && name !== squash(hit.original)) return false;
   return !item.year || !hit.year || Math.abs(item.year - hit.year) <= 1;
 }
 
+function jellyfinLinked() {
+  return !!(jellyfin && jellyfin.status && jellyfin.status().configured);
+}
+
+/*
+ * { ok, query, results, elsewhere, tmdb, jellyfin, jellyfinLinked,
+ * tmdbFailed, tmdbRefused, partial }: tmdb and jellyfinLinked say what is
+ * linked, jellyfin that the library answered, partial that the deadline
+ * came first. A search overtaken by a newer one is answered at once,
+ * { stale: true } with no results.
+ */
 function find(query, cb) {
   query = String(query || '').trim().slice(0, 80);
   if (!enabledFn()) return cb({ ok: false, error: msg('srv.home.searchOff', 'search is switched off in Glasshouse Home\'s settings') });
   if (!query) return cb({ ok: true, query: query, results: [], elsewhere: 0 });
-  var mine = ++generation;
-  appsFn(function (apps) {
-    var byService = appsByService(apps), jfApp = null;
-    (apps || []).forEach(function (a) { if (!jfApp && JELLYFIN_APP.test(a.title)) jfApp = a; });
-    var got = { tmdb: undefined, jellyfin: undefined };
-    tmdbFind(query, byService, function (r) { got.tmdb = r; done(); });
-    jellyfinFind(query, function (r) { got.jellyfin = r; done(); });
-    function done() {
-      if (got.tmdb === undefined || got.jellyfin === undefined || mine !== generation) return;
-      if (got.tmdb === false && !got.jellyfin) return cb({ ok: false, error: msg('srv.home.tmdbFailed', 'TMDB did not answer') });
-      var hits = (got.tmdb || []).slice(), own = [];
-      var chip = jfApp && { id: jfApp.id, title: jfApp.title, icon: jfApp.icon ? '/api/home/icon?id=' + encodeURIComponent(jfApp.id) : null };
-      (got.jellyfin || []).forEach(function (item) {
-        /** @type {any} */
-        var hit = null;
-        hits.forEach(function (h) { if (!hit && sameTitle(item, h)) hit = h; });
-        if (hit) { if (chip && !hit.jellyfin) { hit.apps.unshift(chip); hit.jellyfin = true; } return; }
-        own.push({ title: item.title, kind: item.kind, year: item.year, minutes: item.minutes, genre: item.genre || null, rating: null,
-          poster: item.image, apps: chip ? [chip] : [], also: [], rent: [], buy: [], jellyfin: true });
-      });
-      // The library's own first; then what is to watch here; then what is only rented, sold or not here at all.
-      var watchable = hits.filter(function (h) { return h.apps.length || h.also.length; });
-      var rest = hits.filter(function (h) { return !h.apps.length && !h.also.length; });
-      var out = own.concat(watchable, rest.filter(function (h) { return h.rent.length || h.buy.length; }));
-      var elsewhere = rest.filter(function (h) { return !h.rent.length && !h.buy.length; }).length;
-      listed = {};
-      cb({ ok: true, query: query, elsewhere: elsewhere, tmdb: !!config(), jellyfin: got.jellyfin !== null,
-        results: out.map(function (h, i) {
-          var id = mine + '.' + i;
-          listed[id] = h.apps.map(function (a) { return a.id; });
-          return { id: id, title: h.title, kind: h.kind, year: h.year, minutes: h.minutes, genre: h.genre, rating: h.rating,
-            poster: h.poster, apps: h.apps, also: h.also, rent: h.rent, buy: h.buy };
-        }) });
-    }
+  var mine = ++generation, answered = false;
+  if (overtake) overtake();
+  var stop = overtake = function () { answer({ ok: true, query: query, stale: true, results: [], elsewhere: 0 }); };
+  var got = { tmdb: undefined, failure: null, jellyfin: undefined }, sofar = [];
+  var apps = null;
+  var timer = setTimeout(function () { done(true); }, deadlineMs);
+  function answer(r) {
+    if (answered) return;
+    answered = true;
+    clearTimeout(timer);
+    if (overtake === stop) overtake = null;
+    cb(r);
+  }
+  appsFn(function (list) {
+    apps = list || [];
+    tmdbFind(query, appsByService(apps), function (r, failure) { got.tmdb = r; got.failure = failure || null; done(false); }, sofar);
+    jellyfinFind(query, function (r) { got.jellyfin = r; done(false); });
   });
+  function done(late) {
+    if (answered || mine !== generation) return;
+    if (!late && (got.tmdb === undefined || got.jellyfin === undefined)) return;
+    /** @type {any} */
+    var jfApp = null;
+    (apps || []).forEach(function (a) { if (!jfApp && JELLYFIN_APP.test(a.title)) jfApp = a; });
+    var tmdbHits = got.tmdb === undefined ? sofar.filter(Boolean) : got.tmdb || [];
+    var library = got.jellyfin === undefined ? null : got.jellyfin;
+    var hits = tmdbHits.slice(), own = [];
+    var chip = jfApp && { id: jfApp.id, title: jfApp.title, icon: jfApp.icon ? '/api/home/icon?id=' + encodeURIComponent(jfApp.id) : null };
+    // Without Jellyfin's app here, the library is named as a service with no app.
+    (library || []).forEach(function (item) {
+      /** @type {any} */
+      var hit = null;
+      hits.forEach(function (h) { if (!hit && sameTitle(item, h)) hit = h; });
+      if (hit) {
+        if (!hit.jellyfin) { hit.jellyfin = true; if (chip) hit.apps.unshift(chip); else hit.also.unshift('Jellyfin'); }
+        return;
+      }
+      own.push({ title: item.title, kind: item.kind, year: item.year, minutes: item.minutes, genre: item.genre || null, rating: null,
+        poster: item.image, apps: chip ? [chip] : [], also: chip ? [] : ['Jellyfin'], rent: [], buy: [], jellyfin: true });
+    });
+    // The library's own first; then what is to watch here; then what is only rented, sold or not here at all.
+    var watchable = hits.filter(function (h) { return h.apps.length || h.also.length; });
+    var rest = hits.filter(function (h) { return !h.apps.length && !h.also.length; });
+    var out = own.concat(watchable, rest.filter(function (h) { return h.rent.length || h.buy.length; }));
+    var elsewhere = rest.filter(function (h) { return !h.rent.length && !h.buy.length; }).length;
+    listed = {};
+    answer({ ok: true, query: query, elsewhere: elsewhere, tmdb: !!config(), jellyfin: library !== null,
+      jellyfinLinked: library !== null || jellyfinLinked(), tmdbFailed: got.tmdb === false,
+      tmdbRefused: !!(got.failure && got.failure.refused), partial: late,
+      results: out.map(function (h, i) {
+        var id = mine + '.' + i;
+        listed[id] = h.apps.map(function (a) { return a.id; });
+        return { id: id, title: h.title, kind: h.kind, year: h.year, minutes: h.minutes, genre: h.genre, rating: h.rating,
+          poster: h.poster, apps: h.apps, also: h.also, rent: h.rent, buy: h.buy };
+      }) });
+  }
 }
 
 // { id, app }: an app the last search offered for that title, opened at its start.
@@ -301,13 +392,21 @@ function pair(origin) {
   if (!origin) return { ok: false, error: msg('srv.home.jfNoNetwork', 'the TV has no address a phone can reach') };
   var now = nowMs();
   for (var k in codes) if (codes[k] < now) delete codes[k];
+  // The one shown is kept as the settings ask again, so the QR code stays put.
+  for (var c in codes) {
+    codes[c] = now + CODE_TTL_MS;
+    return { ok: true, url: origin + '/tmdb?c=' + c, expiresIn: CODE_TTL_MS };
+  }
   var code = crypto.randomBytes(8).toString('hex');
   codes[code] = now + CODE_TTL_MS;
   return { ok: true, url: origin + '/tmdb?c=' + code, expiresIn: CODE_TTL_MS };
 }
 
+// A code in use on the phone stays good for another ten minutes.
 function codeValid(code) {
-  return typeof code === 'string' && codes.hasOwnProperty(code) && codes[code] >= nowMs();
+  if (typeof code !== 'string' || !codes.hasOwnProperty(code) || codes[code] < nowMs()) return false;
+  codes[code] = nowMs() + CODE_TTL_MS;
+  return true;
 }
 
 /*
@@ -318,11 +417,13 @@ function link(body, cb) {
   if (!body || !codeValid(body.c)) return cb({ ok: false, expired: true, error: msg('srv.home.tmdbExpired', 'This code has expired. Open Search in the TV\'s Home settings for a new one.') });
   if (body.check === true) return cb({ ok: true, valid: true });
   var key = String(body.key || '').trim();
-  if (!/^[0-9a-f]{32}$/i.test(key)) return cb({ ok: false, error: msg('srv.home.tmdbKey', 'a TMDB API key is 32 letters and digits, from themoviedb.org, Settings, API') });
-  tmdb({ key: key }, '/configuration', function (err, conf) {
-    if (err || !conf || !conf.images) {
-      return cb({ ok: false, error: err ? msg('srv.home.tmdbRefused', 'TMDB refused the key, or did not answer: {error}', { error: err.message }) : msg('srv.home.tmdbBad', 'TMDB did not take the key') });
-    }
+  if (!/^[0-9a-f]{32}$/i.test(key)) return cb({ ok: false, error: msg('srv.home.tmdbKey', 'A TMDB API key is 32 letters and digits, from themoviedb.org, Settings, API') });
+  tmdb({ key: key }, '/configuration', function (err, conf, status) {
+    // Not lib/fetch's own words, which name the address with the key in it.
+    if (err && status === 401) return cb({ ok: false, error: msg('srv.home.tmdbNotAccepted', 'TMDB did not accept the key. It needs the API key, not the read access token.') });
+    if (err && /** @type {any} */ (err).offline) return cb({ ok: false, error: err.message });
+    if (err) return cb({ ok: false, error: msg('srv.home.tmdbNoAnswer', 'TMDB did not answer. Try again in a few minutes.') });
+    if (!conf || !conf.images) return cb({ ok: false, error: msg('srv.home.tmdbBad', 'TMDB did not take the key') });
     try {
       util.writeJsonAtomic(file(), { key: key }, 384);
     } catch (e) {

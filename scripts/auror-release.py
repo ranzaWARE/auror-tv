@@ -8,6 +8,10 @@
                                      version, when the server changed since the
                                      last AUROR release
   scripts/auror-release.py notes     write the release notes to dist/notes.md
+  scripts/auror-release.py checks-failed
+                                     open a pull request for a Glasshouse
+                                     release that merged clean but failed the
+                                     release checks
 
 AUROR versions keep Glasshouse's major and minor and count AUROR's builds in
 the patch from 101: 0.122.101, 0.122.102, then 0.123.101 once Glasshouse's
@@ -18,11 +22,19 @@ Each command prints key=value lines for the workflow's outputs.
 """
 import json
 import os
+from collections import OrderedDict
 import re
 import subprocess
 import sys
 
 UPSTREAM = 'rorygallagher2024/glasshouse'
+# Another for test/test-auror-release.js.
+UPSTREAM_URL = os.environ.get('AUROR_UPSTREAM_URL') or 'https://github.com/%s.git' % UPSTREAM
+SYNC_BRANCH = 'sync/glasshouse-'
+# Conflicts a run resolves itself: AUROR's own README, and the translations
+# key by key. The rest are merged by hand.
+OURS = ('README.md',)
+STRINGS = re.compile(r'^server/assets/i18n/[a-z-]+\.json$')
 TVWEB = 'server/tvweb.js'
 VERSION_LINE = re.compile(r"^var TVWEB_VERSION = '([^']+)';$", re.M)
 FIRST_BUILD = 101
@@ -101,44 +113,134 @@ def resolve_version_conflicts(path):
     return True
 
 
+def stage(path, n):
+    """A conflicted file's base (1), ours (2) or theirs (3), as ordered JSON; None where that side has none."""
+    r = subprocess.run(['git', 'show', ':%d:%s' % (n, path)], capture_output=True, text=True)
+    return json.loads(r.stdout, object_pairs_hook=OrderedDict) if r.returncode == 0 else None
+
+
+def merge_strings(path):
+    """A translations file merged key by key; False when a key changed on both sides another way."""
+    base, ours, theirs = stage(path, 1) or OrderedDict(), stage(path, 2), stage(path, 3)
+    if ours is None or theirs is None:
+        return False
+    # Glasshouse's order, with AUROR's own keys after the key they follow in AUROR's.
+    order, mine = list(theirs), list(ours)
+    for i, k in enumerate(mine):
+        if k in theirs or k in base:
+            continue
+        prev = next((mine[j] for j in range(i - 1, -1, -1) if mine[j] in order), None)
+        order.insert(order.index(prev) + 1 if prev else 0, k)
+    merged = OrderedDict()
+    for k in order:
+        b, o, t = base.get(k), ours.get(k), theirs.get(k)
+        if o == t or t == b:
+            v = o
+        elif o == b:
+            v = t
+        elif o and t and o.get('from') == t.get('from'):
+            v = o                         # one English, AUROR's translation of it
+        elif o and t and b and o.get('from') == b.get('from'):
+            v = t                         # the English changed upstream: its translation
+        else:
+            return False
+        if v is not None:
+            merged[k] = v
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('{\n' + ',\n'.join(' %s: %s' % (json.dumps(k, ensure_ascii=False), json.dumps(v, ensure_ascii=False))
+                                    for k, v in merged.items()) + '\n}\n')
+    return True
+
+
+def resolve(conflicted):
+    """Resolves the conflicts a run can; the files left for a hand merge."""
+    left = []
+    for f in conflicted:
+        if f == TVWEB and resolve_version_conflicts(TVWEB):
+            pass
+        elif f in OURS:
+            sh('git', 'checkout', '--ours', '--', f)
+        elif STRINGS.match(f) and merge_strings(f):
+            pass
+        else:
+            left.append(f)
+            continue
+        sh('git', 'add', '--', f)
+    return left
+
+
+def sync_prs():
+    """The sync pull requests, open or not: [{number, headRefName, state, mergedAt}]."""
+    prs = json.loads(sh('gh', 'pr', 'list', '--state', 'all', '--limit', '100',
+                        '--json', 'number,headRefName,state,mergedAt') or '[]')
+    return [p for p in prs if p['headRefName'].startswith(SYNC_BRANCH)]
+
+
+def close_superseded(tag):
+    """Sync pull requests for an older Glasshouse release: the newer one has them."""
+    if DRY:
+        return
+    for p in sync_prs():
+        old = parse(p['headRefName'][len(SYNC_BRANCH):])
+        if p['state'] != 'OPEN' or not old or old >= parse(tag):
+            continue
+        sh('gh', 'pr', 'close', str(p['number']), '--comment', 'Superseded by Glasshouse %s.' % tag)
+        ok('git', 'push', 'origin', '--delete', p['headRefName'])
+
+
 def sync():
     tag, body = latest_upstream()
-    sh('git', 'fetch', '--no-tags', 'https://github.com/%s.git' % UPSTREAM,
-       'refs/tags/%s:refs/glasshouse/%s' % (tag, tag))
+    sh('git', 'fetch', '--no-tags', UPSTREAM_URL, 'refs/tags/%s:refs/glasshouse/%s' % (tag, tag))
     ref = 'refs/glasshouse/' + tag
+    close_superseded(tag)
     if ok('git', 'merge-base', '--is-ancestor', ref, 'HEAD'):
         return out(sync='current', glasshouse=tag)
     merged = ok('git', 'merge', '--no-ff', '--no-edit', '-m', 'Merge Glasshouse %s' % tag, ref)
     if not merged:
-        conflicted = sh('git', 'diff', '--name-only', '--diff-filter=U').split()
-        if conflicted == [TVWEB] and resolve_version_conflicts(TVWEB):
-            sh('git', 'add', TVWEB)
-            sh('git', 'commit', '--no-edit')
-            merged = True
-        else:
+        left = resolve(sh('git', 'diff', '--name-only', '--diff-filter=U').split())
+        if left:
             sh('git', 'merge', '--abort')
-            open_conflict_pr(tag, ref, conflicted)
-            return out(sync='conflict', glasshouse=tag)
+            return out(sync=open_sync_pr(tag, ref, conflict_body(tag, left)), glasshouse=tag)
+        sh('git', 'commit', '--no-edit')
     os.makedirs('dist', exist_ok=True)
     with open('dist/glasshouse-notes.md', 'w', encoding='utf-8') as f:
         f.write(body)
     out(sync='merged', glasshouse=tag)
 
 
-def open_conflict_pr(tag, ref, files):
-    branch = 'sync/glasshouse-' + tag
+def conflict_body(tag, files):
+    return ('Glasshouse %s does not merge into main on its own: these files changed on both sides.\n\n%s\n\n'
+            'Merge it by hand into main, keeping AUROR\'s changes. Once main has it, the next run publishes '
+            'an AUROR release.' % (tag, '\n'.join('- `%s`' % f for f in files)))
+
+
+def open_sync_pr(tag, ref, body):
+    """A pull request from sync/glasshouse-<tag> at ref: 'conflict', or 'closed' when one was closed unmerged."""
+    branch = SYNC_BRANCH + tag
     if DRY:
-        print('would open a pull request for %s: %s' % (tag, ', '.join(files)), file=sys.stderr)
-        return
+        print('would open a pull request for %s:\n%s' % (tag, body), file=sys.stderr)
+        return 'conflict'
+    prs = [p for p in sync_prs() if p['headRefName'] == branch]
+    # Closed without merging, by someone who chose to: not opened again.
+    if any(p['state'] == 'CLOSED' and not p['mergedAt'] for p in prs) and not any(p['state'] == 'OPEN' for p in prs):
+        print('the pull request for Glasshouse %s was closed unmerged: not opened again' % tag, file=sys.stderr)
+        return 'closed'
     # A branch already there may carry the merge done by hand: left as it is.
     if not sh('git', 'ls-remote', 'origin', 'refs/heads/' + branch):
         sh('git', 'push', 'origin', '%s:refs/heads/%s' % (ref, branch))
-    if sh('gh', 'pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--jq', 'length') != '0':
-        return
-    body = ('Glasshouse %s does not merge into main on its own: these files changed on both sides.\n\n%s\n\n'
-            'Merge it by hand into main, keeping AUROR\'s changes. Once main has it, the next run publishes '
-            'an AUROR release.' % (tag, '\n'.join('- `%s`' % f for f in files)))
-    sh('gh', 'pr', 'create', '--base', 'main', '--head', branch, '--title', 'Merge Glasshouse %s' % tag, '--body', body)
+    if not any(p['state'] == 'OPEN' for p in prs):
+        sh('gh', 'pr', 'create', '--base', 'main', '--head', branch, '--title', 'Merge Glasshouse %s' % tag, '--body', body)
+    return 'conflict'
+
+
+def checks_failed():
+    """Glasshouse merged clean, but a check failed: the merge goes up for a hand fix."""
+    tag = os.environ.get('GLASSHOUSE_TAG') or latest_upstream()[0]
+    run = '%s/%s/actions/runs/%s' % (os.environ.get('GITHUB_SERVER_URL', 'https://github.com'),
+                                     os.environ.get('GITHUB_REPOSITORY', ''), os.environ.get('GITHUB_RUN_ID', ''))
+    body = ('Glasshouse %s merges into main, but the release checks failed on the merge: %s\n\n'
+            'Fix it on this branch and merge it into main; the next run publishes an AUROR release.' % (tag, run))
+    out(sync=open_sync_pr(tag, 'HEAD', body), glasshouse=tag)
 
 
 def next_version(code, last):
@@ -203,6 +305,6 @@ def notes():
 
 if __name__ == '__main__':
     cmd = sys.argv[1] if len(sys.argv) > 1 else ''
-    if cmd not in ('sync', 'version', 'notes'):
+    if cmd not in ('sync', 'version', 'notes', 'checks-failed'):
         sys.exit(__doc__)
-    {'sync': sync, 'version': version, 'notes': notes}[cmd]()
+    {'sync': sync, 'version': version, 'notes': notes, 'checks-failed': checks_failed}[cmd]()

@@ -54,9 +54,18 @@ var FAST_EXIT_MS = 10000;
 var BACKOFF_MS = [1000, 2000, 4000];
 // Silence, or no sound from the capture at all, this long stops it for a rest.
 var SILENCE_STOP_MS = 30000;
-// The rest doubles after each stop for silence running, until a beat is heard again.
+/*
+ * After a rest for silence, a probe listens this long before resting again,
+ * so a song resumed under the same saver is heard within a minute or so.
+ */
 var SILENCE_COOL_MS = 60000;
-var SILENCE_COOL_MAX_MS = 15 * 60000;
+var PROBE_SILENCE_MS = 5000;
+/*
+ * Silence this long and the music is taken as paused, until sound is heard
+ * again: a C1's Spotify, paused, may still be reported as playing, and its
+ * capture reads digital zeros (TV-RESEARCH.md, "Reading the audio output").
+ */
+var PAUSED_AFTER_MS = 5000;
 // Past this since the last sound arrived, the estimate is stale.
 var STALE_MS = 1000;
 // The saver asks every 5 s with the music's state already read.
@@ -109,7 +118,9 @@ var fastExits = 0;
 var gaveUp = false;
 var silentSince = 0;
 var coolUntil = 0;
-var silenceStops = 0;
+// The last capture stopped for silence (the music taken as paused), and the one now is a probe after it.
+var restedSilent = false;
+var probing = false;
 var logged = '';
 var exitHooked = false;
 var kickOnPoll = true;
@@ -156,8 +167,6 @@ function init(opts) {
   lastMusicAt = 0;
   fastExits = 0;
   gaveUp = false;
-  coolUntil = 0;
-  silenceStops = 0;
   logged = '';
   kickOnPoll = !opts.noKick;
   clearInterval(tickTimer);
@@ -213,25 +222,24 @@ function wanted(cb) {
 
 function tick() {
   wanted(function (yes) {
-    if (!yes) {
-      if (capture || respawnTimer) stop();
-      return;
-    }
+    // Not wanted: stopped, and a rest for silence not carried into the next music or saver.
+    if (!yes) return stop();
     // A capture that has stopped giving anything at all rests as for silence.
     if (capture && capture.child && nowMs() - (capture.arrivedAt || capture.startedAt) >= SILENCE_STOP_MS) {
-      return rest('no sound from the capture for 30 s');
+      return rest('no sound from the capture for 30 s', false);
     }
     if (capture || respawnTimer || nowMs() < coolUntil) return;
     start();
   });
 }
 
-function rest(why) {
-  var ms = Math.min(SILENCE_COOL_MAX_MS, SILENCE_COOL_MS * Math.pow(2, silenceStops));
-  silenceStops++;
-  console.log('auror-beat: ' + why + ', the capture rests ' + ms / 1000 + ' s');
-  stop();
-  coolUntil = nowMs() + ms;
+// silence: stopped for silence heard, not for a capture that gave nothing.
+function rest(why, silence) {
+  console.log('auror-beat: ' + why + ', the capture rests ' + SILENCE_COOL_MS / 1000 + ' s');
+  halt();
+  coolUntil = nowMs() + SILENCE_COOL_MS;
+  restedSilent = silence;
+  probing = silence;
 }
 
 // ------------------------------------------------------------- capture
@@ -375,11 +383,11 @@ function heard(buf, at) {
   c.offsetNext = (c.offsetNext + 1) % OFFSET_SLOTS;
   if (!t.silent()) {
     silentSince = 0;
-    if (t.published()) silenceStops = 0;
+    restedSilent = probing = false;
     return;
   }
   if (!silentSince) silentSince = at;
-  else if (at - silentSince >= SILENCE_STOP_MS) rest('30 s of silence');
+  else if (at - silentSince >= (probing ? PROBE_SILENCE_MS : SILENCE_STOP_MS)) rest(probing ? 'still silent' : '30 s of silence', true);
 }
 
 // The least read delay over the last OFFSET_WINDOW_MS, as the read time less the time of the samples read.
@@ -428,12 +436,40 @@ function killChild() {
   capture = null;
 }
 
-function stop() {
+function halt() {
   clearTimeout(respawnTimer);
   respawnTimer = null;
   if (!capture) return;
   killChild();
   console.log('auror-beat: stopped reading the audio output');
+}
+
+// Stopped, with no rest carried into the next music or screen saver.
+function stop() {
+  halt();
+  coolUntil = 0;
+  restedSilent = probing = false;
+  silentSince = 0;
+}
+
+/*
+ * Whether the capture hears the music paused: 5 s of silence, or a rest
+ * after it, until sound is heard again. False where it is not listening.
+ */
+function silent() {
+  if (restedSilent) return true;
+  return !!(capture && silentSince && nowMs() - silentSince >= PAUSED_AFTER_MS);
+}
+
+/*
+ * Why the beat cannot come on this TV, or null: 'webos', a webOS the capture
+ * is not known to work on; 'device', no capture device; 'gave-up', the
+ * capture kept ending, until the server restarts.
+ */
+function unavailable() {
+  if (!webosAllowed()) return 'webos';
+  if (!captureDevice()) return 'device';
+  return gaveUp ? 'gave-up' : null;
 }
 
 // ------------------------------------------------------------- the beat
@@ -493,5 +529,7 @@ module.exports = {
   tick: tick,
   polled: polled,
   beat: beat,
+  silent: silent,
+  unavailable: unavailable,
   stop: stop
 };

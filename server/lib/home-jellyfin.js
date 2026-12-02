@@ -109,7 +109,9 @@ function userList(c, kind, cb) {
     if (!err && status === 404) return request(c.server, c.key, old, false, listed);
     listed(err, status, body);
   });
+  // null when not answered; with true when the server refused the key.
   function listed(err, status, body) {
+    if (!err && (status === 401 || status === 403)) return cb(null, true);
     if (err || status !== 200 || !body) return cb(null);
     // Resume answers { Items: [...] }, Latest a bare list.
     var items = Object.prototype.toString.call(body) === '[object Array]' ? body : body.Items;
@@ -150,7 +152,8 @@ function card(it) {
 }
 
 /*
- * What the Top Shelf shows: { state: 'off' | 'offline' | 'resume' | 'latest' | 'empty', items }.
+ * What the Top Shelf shows: { state: 'off' | 'offline' | 'refused' | 'resume' | 'latest' | 'empty', items }:
+ * refused when the server no longer takes the key.
  * Kept a minute, so moving along the row and back does not ask again.
  */
 function shelf(cb) {
@@ -165,11 +168,11 @@ function shelf(cb) {
     shelfWaiting = null;
     waiting.forEach(function (w) { w(value); });
   }
-  userList(c, 'resume', function (resume) {
-    if (resume === null) return answer({ ok: true, state: 'offline', items: [] });
+  userList(c, 'resume', function (resume, refused) {
+    if (resume === null) return answer({ ok: true, state: refused ? 'refused' : 'offline', items: [] });
     if (resume.length) return answer({ ok: true, state: 'resume', items: resume.map(card) });
-    userList(c, 'latest', function (latest) {
-      if (latest === null) return answer({ ok: true, state: 'offline', items: [] });
+    userList(c, 'latest', function (latest, refused2) {
+      if (latest === null) return answer({ ok: true, state: refused2 ? 'refused' : 'offline', items: [] });
       answer({ ok: true, state: latest.length ? 'latest' : 'empty', items: latest.map(card) });
     });
   });
@@ -247,13 +250,21 @@ function pair(origin) {
   if (!origin) return { ok: false, error: msg('srv.home.jfNoNetwork', 'the TV has no address a phone can reach') };
   var now = nowMs();
   for (var k in codes) if (codes[k] < now) delete codes[k];
+  // The one shown is kept as the settings ask again, so the QR code stays put.
+  for (var c in codes) {
+    codes[c] = now + CODE_TTL_MS;
+    return { ok: true, url: origin + '/jellyfin?c=' + c, expiresIn: CODE_TTL_MS };
+  }
   var code = crypto.randomBytes(8).toString('hex');
   codes[code] = now + CODE_TTL_MS;
   return { ok: true, url: origin + '/jellyfin?c=' + code, expiresIn: CODE_TTL_MS };
 }
 
+// A code in use on the phone stays good for another ten minutes.
 function codeValid(code) {
-  return typeof code === 'string' && codes.hasOwnProperty(code) && codes[code] >= nowMs();
+  if (typeof code !== 'string' || !codes.hasOwnProperty(code) || codes[code] < nowMs()) return false;
+  codes[code] = nowMs() + CODE_TTL_MS;
+  return true;
 }
 
 /*

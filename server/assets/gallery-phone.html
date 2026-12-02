@@ -31,6 +31,7 @@ select:focus,button:focus-visible,.add:focus-within{outline:2px solid #d98c00;ou
 .add.busy{opacity:.6;pointer-events:none}
 #msg{font-size:15px;min-height:1.5em;margin:4px 0 14px}
 #msg.err{color:#b42318}
+#hidden{font-size:15px;margin:0 0 14px;color:#b42318}
 .count{font:13px "Space Mono",monospace;color:#5d6472;margin-bottom:10px}
 #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
 .ph{position:relative;background:#fff;border:1px solid #e5e7eb;border-radius:12px;overflow:hidden}
@@ -53,13 +54,13 @@ select:focus,button:focus-visible,.add:focus-within{outline:2px solid #d98c00;ou
   .ph{background:#1c2028;border-color:rgba(255,255,255,.12)}
   .ph img{background:#262b34}
   .ph button{border-color:rgba(255,255,255,.12)}
-  #msg.err{color:#ff8a80}
+  #msg.err,#hidden{color:#ff8a80}
 }
 </style>
 </head>
 <body>
 <main id="page">
-  <div class="kick" translate="no">Glasshouse Home</div>
+  <div class="kick" translate="no">AUROR</div>
   <h1 data-t="photosphone.title">Home backgrounds</h1>
   <p class="sub" data-t="photosphone.sub">Photos added here go behind the TV's Home, one of them or all in turn. Each is cut to the TV's shape and shrunk on this device first; the photos stay on the TV only.</p>
 
@@ -80,12 +81,13 @@ select:focus,button:focus-visible,.add:focus-within{outline:2px solid #d98c00;ou
     </div>
   </div>
   <p id="msg" role="status"></p>
+  <p id="hidden" hidden data-t="photosphone.hidden">A moving background is on in Glasshouse Home, and it covers the photo. Switch it off under Background on the web dashboard’s Home tab, or in the Glasshouse app.</p>
   <p class="count" id="count"></p>
   <div id="grid"></div>
 </main>
 
 <main id="gone" class="done" hidden>
-  <div class="kick" translate="no">Glasshouse Home</div>
+  <div class="kick" translate="no">AUROR</div>
   <h1 data-t="photosphone.expiredTitle">This link has expired</h1>
   <p class="sub" id="goneWhy"></p>
 </main>
@@ -138,6 +140,7 @@ select:focus,button:focus-visible,.add:focus-within{outline:2px solid #d98c00;ou
     $('every').value = state.every;
     $('everyField').hidden = state.mode !== 'rotate';
     $('count').textContent = t('photosphone.count', '{n} of {max} photos', { n: state.count, max: state.max });
+    $('hidden').hidden = !state.hidden;
     var grid = $('grid');
     grid.innerHTML = '';
     if (!state.ids.length) {
@@ -171,7 +174,7 @@ select:focus,button:focus-visible,.add:focus-within{outline:2px solid #d98c00;ou
           if (!r) return unreachable();
           if (!r.ok) return say(r.error, true);
           state = r;
-          say(t('photosphone.used', 'This photo is now behind Home.'));
+          say(state.hidden ? '' : t('photosphone.used', 'This photo is now behind Home.'));
           render();
         });
       };
@@ -223,19 +226,38 @@ select:focus,button:focus-visible,.add:focus-within{outline:2px solid #d98c00;ou
   $('every').onchange = function () { saveSettings({ every: +$('every').value }); };
 
   /*
-   * The middle of the photo at the screen's shape, at most the screen's
-   * size, as JPEG: what the TV shows anyway, at a fraction of the bytes.
+   * The photo at the screen's shape, at most the screen's size, as JPEG:
+   * what the TV shows anyway, at a fraction of the bytes. A landscape photo
+   * is cut to its middle; one standing up, or near square, is kept whole
+   * over a blurred, darkened copy of itself, so no head is cut off.
    */
   function cut(img, w, h, quality, cb) {
-    var sw = img.naturalWidth, sh = img.naturalHeight;
-    var cw = Math.min(sw, Math.round(sh * w / h)), ch = Math.round(cw * h / w);
-    var scale = Math.min(1, w / cw);
-    var canvas = document.createElement('canvas');
-    canvas.width = Math.round(cw * scale);
-    canvas.height = Math.round(ch * scale);
+    var sw = img.naturalWidth, sh = img.naturalHeight, canvas = document.createElement('canvas');
     var g = canvas.getContext('2d');
+    if (sw / sh >= 1.2) {
+      var cw = Math.min(sw, Math.round(sh * w / h)), ch = Math.round(cw * h / w);
+      var scale = Math.min(1, w / cw);
+      canvas.width = Math.round(cw * scale);
+      canvas.height = Math.round(ch * scale);
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(img, Math.round((sw - cw) / 2), Math.round((sh - ch) / 2), cw, ch, 0, 0, canvas.width, canvas.height);
+      return canvas.toBlob(cb, 'image/jpeg', quality);
+    }
+    var fit = Math.min(1, h / sh), dh = Math.round(sh * fit), dw = Math.round(sw * fit);
+    canvas.height = Math.min(h, sh);
+    canvas.width = Math.round(canvas.height * w / h);
+    // The blur: the middle drawn tiny, then stretched back, which every browser smooths (canvas filter is not everywhere).
+    var tiny = document.createElement('canvas');
+    tiny.width = 32;
+    tiny.height = 18;
+    var cropH = Math.round(sw * h / w);
+    tiny.getContext('2d').drawImage(img, 0, Math.round((sh - cropH) / 2), sw, cropH, 0, 0, 32, 18);
+    g.imageSmoothingEnabled = true;
+    g.drawImage(tiny, 0, 0, canvas.width, canvas.height);
+    g.fillStyle = 'rgba(0,0,0,0.45)';
+    g.fillRect(0, 0, canvas.width, canvas.height);
     g.imageSmoothingQuality = 'high';
-    g.drawImage(img, Math.round((sw - cw) / 2), Math.round((sh - ch) / 2), cw, ch, 0, 0, canvas.width, canvas.height);
+    g.drawImage(img, Math.round((canvas.width - dw) / 2), Math.round((canvas.height - dh) / 2), dw, dh);
     canvas.toBlob(cb, 'image/jpeg', quality);
   }
 
@@ -261,21 +283,27 @@ select:focus,button:focus-visible,.add:focus-within{outline:2px solid #d98c00;ou
   }
 
   $('files').onchange = function () {
-    var files = [].slice.call(this.files || []), done = 0, failed = null;
+    var files = [].slice.call(this.files || []), done = 0, failures = 0, failed = null, left = 0;
     this.value = '';
     if (!files.length) return;
+    // The TV's limit, before anything is sent: a full TV refuses, and says so here, not as a lost connection.
+    var room = state ? state.max - state.count : files.length;
+    if (room <= 0) return say(t('photosphone.full', 'The TV keeps {max} photos at most. Remove some first.', { max: state.max }), true);
+    if (files.length > room) { left = files.length - room; files = files.slice(0, room); }
     $('add').className = 'add busy';
     (function next(i) {
       if (i >= files.length) {
         $('add').className = 'add';
-        if (failed) say(failed, true);
-        else say(t('photosphone.added', '{n} added.', { n: done }));
+        var line = done === 1 ? t('photosphone.addedOne', '1 added.') : t('photosphone.added', '{n} added.', { n: done });
+        if (failures) line = done ? t('photosphone.addedSome', '{n} added, {failed} not: {error}', { n: done, failed: failures, error: failed }) : failed;
+        if (left) line += ' ' + t('photosphone.leftOut', '{n} left out: the TV keeps {max} at most.', { n: left, max: state.max });
+        say(line, !!failures || !!left);
         return load();
       }
       say(t('photosphone.adding', 'Adding {i} of {n}…', { i: i + 1, n: files.length }));
       addOne(files[i], function (err, lost) {
         if (lost) { $('add').className = 'add'; return unreachable(); }
-        if (err) failed = err; else done++;
+        if (err) { failed = err; failures++; } else done++;
         next(i + 1);
       });
     })(0);

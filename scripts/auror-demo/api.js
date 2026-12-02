@@ -102,7 +102,7 @@
   }
   // The top bar's network, sleep timer and the SSH settings, as lib/auror-tv answers.
   var net = { ok: true, kind: 'wifi', state: 'online', ssid: 'Casa', ip: '192.168.1.42' };
-  var sleepAt = 0;
+  var sleepAt = 0, sleepSet = 0;
   var ssh = { ok: true, enabled: false, running: false, keys: 1, passwordNow: false, passwordAfterReboot: false };
   // AUROR's photos, as lib/auror-gallery keeps them: four landscapes made by the build.
   var gallery = { mode: 'off', photo: null, every: 30, ids: ['photo0', 'photo1', 'photo2', 'photo3'] };
@@ -131,8 +131,8 @@
   }
   function sleepStatus() {
     var left = Math.max(0, sleepAt - Date.now());
-    if (!left) sleepAt = 0;
-    return { ok: true, minutes: Math.ceil(left / 60000), left: left, at: sleepAt || null };
+    if (!left) { sleepAt = 0; sleepSet = 0; }
+    return { ok: true, minutes: Math.ceil(left / 60000), left: left, at: sleepAt || null, set: sleepSet, power: true };
   }
   function galleryShown() {
     var ids = gallery.ids;
@@ -156,7 +156,7 @@
       sources: { apps: true, devices: true, channels: 0 }, layout: copy(layout), enabled: true,
       wallpapers: wallpapers(), layoutVersion: 'v' + version,
       jellyfin: jellyfin.linked ? { ok: true, configured: true, server: 'jellyfin.example.org', user: 'Demo' } : { ok: true, configured: false },
-      saver: saver, update: update, tmdb: { ok: true, configured: tmdb.linked }, immich: immichStatus(), ha: haStatus() };
+      saver: saver, update: update, power: true, tmdb: { ok: true, configured: tmdb.linked }, immich: immichStatus(), ha: haStatus() };
   }
   function immichStatus() {
     return immich.linked ? { ok: true, configured: true, server: 'immich.example.org', user: 'Demo', saverAlbum: immich.saverAlbum } : { ok: true, configured: false };
@@ -200,7 +200,9 @@
         if (method === 'GET') return sleepStatus();
         var steps = [30, 60, 90, 120], left = sleepStatus().minutes, next = 0;
         for (var s = 0; s < steps.length; s++) if (steps[s] > left) { next = steps[s]; break; }
+        if (b && b.next !== true) next = +b.minutes || 0;
         sleepAt = next ? Date.now() + next * 60000 : 0;
+        sleepSet = next;
         return sleepStatus();
       case '/api/home/clock': return { ok: true };
       case '/api/home/poweroff': return { ok: false, error: 'Nella demo la TV resta accesa.' };

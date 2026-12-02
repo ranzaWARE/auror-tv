@@ -116,9 +116,72 @@ var steps = [
     });
   },
   function (next) {
+    // In turn: a photo added, or one not on screen removed, leaves the one on screen there.
+    var shown = home.gallery.status().shown;
+    clock += 1000;
+    upload('kind=photo', jpeg, function (s1, r1) {
+      assert.strictEqual(s1, 200);
+      assert.strictEqual(home.gallery.status().shown, shown, 'a photo added does not change the one on screen');
+      clock += 60000;
+      var other = home.gallery.status().ids.filter(function (id) { return id !== shown; })[0];
+      post('/photos/remove', { id: other }, function (s2, r2) {
+        assert.strictEqual(r2.shown, shown, 'nor one removed that was not on screen');
+        clock += 15 * 60000;
+        assert.notStrictEqual(home.gallery.status().shown, shown, 'and the turn goes on from it');
+        ids = r2.ids.slice();
+        next();
+      });
+    });
+  },
+  function (next) {
+    home.setLayout({ wallAnim: 'waves' }, function () {
+      request('GET', '/photos/list?c=' + code, null, null, function (status, r) {
+        assert.strictEqual(r.hidden, true, 'a moving background covers the photo, and the page is told');
+        home.setLayout({ wallAnim: 'off' }, function () {
+          assert.strictEqual(home.gallery.status().hidden, false);
+          next();
+        });
+      });
+    });
+  },
+  function (next) {
+    // Busy, then full: answered in words once the body is in, not a connection cut.
+    var slow = http.request({ hostname: '127.0.0.1', port: port, method: 'POST', path: '/photos/upload?c=' + code + '&kind=photo',
+      headers: { 'Content-Type': 'image/jpeg', 'Content-Length': jpeg.length } }, function (res) {
+      res.resume();
+      res.on('end', function () { slowDone = true; if (afterSlow) afterSlow(); });
+    });
+    var slowDone = false, afterSlow = null;
+    // The slow upload holds the gallery busy until its answer is sent: wait for that, not a fixed time.
+    function whenSlowDone(fn) { if (slowDone) fn(); else afterSlow = fn; }
+    slow.on('error', function () {});
+    slow.write(jpeg.slice(0, 10));
+    setTimeout(function () {
+      upload('kind=photo', jpeg, function (s1, r1) {
+        assert.strictEqual(s1, 409);
+        assert.ok(/Another photo/.test(r1.error), r1.error);
+        slow.end(jpeg.slice(10));
+        whenSlowDone(function () {
+          var many = path.join(dir, 'auror-photos');
+          for (var i = home.gallery.status().count; i < 60; i++) fs.writeFileSync(path.join(many, 'zz' + (1000 + i) + '-0000.jpg'), jpeg);
+          // A body as large as a phone's photo, still being sent as the TV answers.
+          var big = new Buffer(3 * 1024 * 1024);
+          big.fill(0);
+          upload('kind=photo', big, function (s2, r2) {
+            assert.strictEqual(s2, 409);
+            assert.ok(/60 photos/.test(r2.error), r2.error);
+            fs.readdirSync(many).forEach(function (f) { if (/^zz/.test(f)) fs.unlinkSync(path.join(many, f)); });
+            ids = home.gallery.status().ids.slice();
+            next();
+          });
+        });
+      });
+    }, 50);
+  },
+  function (next) {
     post('/photos/remove', { id: ids[0] }, function (status, r) {
       assert.strictEqual(status, 200);
-      assert.deepEqual(r.ids, [ids[1]]);
+      assert.deepEqual(r.ids, ids.slice(1));
       assert.ok(!fs.existsSync(path.join(dir, 'auror-photos', ids[0] + '.thumb.jpg')));
       // As the server starts again: the settings are kept.
       home.init({ stateDir: dir, webosVersion: '9.2.2', port: 8080 });

@@ -42,7 +42,8 @@ function releases() {
 }
 
 // Stand-in curl: the release check gets JSON naming this tree's version, the
-// tarball URL gets the archive, anything else a 404. Arguments as fetch.js
+// tarball URL (codeload's, or AUROR's server tarball on the release) gets the
+// archive, anything else a 404. Arguments as fetch.js
 // builds them: ... -o <file|-> -- <url>
 const FAKE_CURL = `#!/usr/bin/env node
 const fs = require('fs');
@@ -56,7 +57,8 @@ if (/api\\.github\\.com\\/repos\\/.*\\/releases\\/latest/.test(url)) {
   write(JSON.stringify(rel));
 } else if (/api\\.github\\.com\\/repos\\/.*\\/releases\\?/.test(url)) {
   write(JSON.stringify([rel]));
-} else if (/codeload\\.github\\.com\\/.*\\/tar\\.gz\\/refs\\/tags\\/v/.test(url)) {
+} else if (/codeload\\.github\\.com\\/.*\\/tar\\.gz\\/refs\\/tags\\/v/.test(url) ||
+           /github\\.com\\/.*\\/releases\\/download\\/v[^\\/]+\\/auror-server\\.tar\\.gz$/.test(url)) {
   write(fs.readFileSync(process.env.UPGRADE_TARBALL));
 } else {
   process.stderr.write('curl: (22) The requested URL returned error: 404\\n');

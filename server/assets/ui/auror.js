@@ -3,7 +3,8 @@
 // phone's own, opened in a new tab with a code from the server.
 
 const aurorState = { net: null, sleep: null, ssh: null, gallery: null, albums: null, wake: null, wakeSent: false, busy: '' };
-const AUROR_SLEEP_STEPS = [0, 30, 60, 90, 120];
+// What LG's own sleep timer takes.
+const AUROR_SLEEP_STEPS = [0, 10, 30, 60, 90, 120];
 
 async function aurorGet(path) {
   try { return await homeGet(path); } catch (e) { return null; }
@@ -39,21 +40,28 @@ function renderAuror() {
     : (net.kind === 'wifi' ? 'Wi-Fi' + (net.ssid ? ' “' + net.ssid + '”' : '') : t('auror.netWired', 'Cable')) + ' · ' +
       (net.state === 'online' ? t('auror.netOnline', 'online') : t('auror.netLimited', 'connected, but no internet')) + (net.ip ? ' · ' + net.ip : '');
 
-  const sleep = aurorState.sleep, left = sleep && sleep.minutes ? sleep.minutes : 0;
+  const sleep = aurorState.sleep, left = sleep && sleep.minutes ? sleep.minutes : 0, set = sleep && sleep.set ? sleep.set : 0;
   q('auror-sleep-state').textContent = left
     ? t('auror.sleepLeft', 'The TV switches off in {n} min.', { n: left })
-    : t('auror.sleepOff', 'Off. Set, it goes on while an app is in front, and a minute before the TV says so.');
+    : t('auror.sleepOff', 'Off. LG’s own sleep timer, as on the Control tab: it goes on while an app is in front.');
   const sel = q('auror-sleep');
   sel.innerHTML = AUROR_SLEEP_STEPS.map(m => '<option value="' + m + '">' +
-    esc(m ? t('auror.minutes', '{n} min', { n: m }) : t('common.off', 'Off')) + '</option>').join('') +
-    (left && AUROR_SLEEP_STEPS.indexOf(left) === -1 ? '<option value="' + left + '">' + esc(t('auror.minutes', '{n} min', { n: left })) + '</option>' : '');
-  sel.value = String(left);
+    esc(m ? t('auror.minutes', '{n} min', { n: m }) : t('common.off', 'Off')) + '</option>').join('');
+  sel.value = String(AUROR_SLEEP_STEPS.indexOf(set) === -1 ? 0 : set);
 
   const g = aurorState.gallery;
   const modes = { off: t('auror.photosOff', 'no photo, Glasshouse’s wallpapers'), one: t('auror.photosOne', 'one photo'), rotate: t('auror.photosRotate', 'all, in turn') };
+  // While a photo is chosen, Glasshouse's own backgrounds on this tab are not what Home shows; a moving one covers the photo.
   q('auror-photos-state').textContent = g
-    ? t('auror.photosState', '{n} of {max} photos on the TV · behind Home: {mode}', { n: g.count, max: g.max, mode: modes[g.mode] || g.mode })
+    ? t('auror.photosState', '{n} of {max} photos on the TV · behind Home: {mode}', { n: g.count, max: g.max, mode: modes[g.mode] || g.mode }) +
+      (g.hidden ? ' · ' + t('auror.photosHidden', 'covered by the moving background, which is on')
+        : g.shown ? ' · ' + t('auror.photosOverWall', 'in place of the Background set further down this tab') : '')
     : '—';
+
+  // Search's privacy note on the Home tab, for the search chosen in Home's settings (AUROR's or LG's).
+  const lgSearch = !!(homeCat && homeCat.layout && homeCat.layout.look && homeCat.layout.look.searchFrom === 'lg');
+  q('home-search-privacy').hidden = lgSearch;
+  q('home-search-privacy-lg').hidden = !lgSearch;
 
   const im = (homeCat && homeCat.immich) || { configured: false };
   q('auror-immich-state').textContent = im.configured
@@ -95,6 +103,16 @@ function renderAuror() {
         : ssh.writable === false ? ' · ' + t('common.controlsOff', 'Controls are disabled in config.json.') : '');
   aurorOnOff('auror-ssh', !!(ssh && ssh.enabled), aurorState.busy === 'ssh', !!(ssh && ssh.writable === false));
 
+  // AUROR's own automatic installs, which the Server tab's daily check does not switch.
+  const up = (homeCat && homeCat.update) || null;
+  q('auror-update-state').textContent = !up ? '—' : [
+    up.auto ? t('auror.autoUpdateOn', 'AUROR’s releases go in on their own, with the TV off or between 03:00 and 05:00. Check for updates daily, in the Server tab, only looks for them.')
+      : t('auror.autoUpdateOff', 'Off: a release goes in only with Install in the Server tab, or Update now in Home’s settings on the TV.'),
+    up.skipped ? t('auror.autoUpdateSkipped', 'v{version} was rolled back, so it goes in again only by hand; a newer one goes in on its own.', { version: up.skipped }) : '',
+    up.error ? t('auror.autoUpdateFailed', 'The last try did not go in: {error}', { error: up.error }) : ''
+  ].filter(Boolean).join(' ');
+  aurorOnOff('auror-update', !!(up && up.auto), aurorState.busy === 'update', !up);
+
   const wake = aurorState.wake;
   q('auror-wake-state').textContent = wake && wake.configured
     ? t('auror.wakeSet', 'Opening Steam Link on Glasshouse Home first wakes {mac}. The computer needs Wake-on-LAN on, and a cable to the network.', { mac: wake.mac })
@@ -105,6 +123,19 @@ function renderAuror() {
   const send = q('auror-wake-send');
   send.textContent = aurorState.wakeSent ? t('auror.wakeSent', 'Sent') : t('auror.wakeSend', 'Wake now');
   send.disabled = !(wake && wake.configured) || aurorState.busy === 'wake';
+}
+
+async function aurorAutoUpdate() {
+  const up = homeCat && homeCat.update;
+  if (!up || aurorState.busy) return;
+  aurorState.busy = 'update';
+  renderAuror();
+  try {
+    const r = await homePost('/api/home/autoupdate', { auto: !up.auto });
+    if (r.update) homeCat.update = r.update;
+  } catch (e) { showErr(e.message); }
+  aurorState.busy = '';
+  renderAuror();
 }
 
 async function aurorSaveWake() {

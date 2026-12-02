@@ -1579,6 +1579,10 @@ function handleHomeRoute(req, res, u, pathname) {
         c.immich = homeModule.immich.status();
         c.ha = aurorHa.status();
         c.update = aurorUpdate.status();
+        // AUROR: its power button and switching off after the screen saver go with allowPower.
+        c.power = !!config.allowPower;
+        // Why Mimus cannot follow the beat on this TV, for its setting's line (lib/auror-beat).
+        c.beat = { unavailable: aurorBeat.unavailable() };
         c.saver = screensaversModule ? { mode: screensaversModule.screensaverMode(), level: screensaversModule.screensaverLevel(),
           available: !screensaversModule.heldBack() } : null;
       });
@@ -1600,11 +1604,17 @@ function handleHomeRoute(req, res, u, pathname) {
     if (pathname === '/api/home/bar-open') return reply({ ok: true, lgHomeUnder: homeModule.barOpened() });
     if (pathname === '/api/home/look') {
       var look = { ok: true, look: homeModule.layout().look, lang: homeModule.viewLang(), music: false, beat: null };
-      return homeModule.musicPlaying(function (music) {
-        look.music = music;
+      return homeModule.musicPlaying(function (playing) {
         // The AUROR screen saver asks every 5 s: the beat's capture runs only while it does (lib/auror-beat).
-        aurorBeat.polled(music);
-        if (music && aurorBeat.followed(look.look)) look.beat = aurorBeat.beat();
+        aurorBeat.polled(playing);
+        // A music app said to play that the capture hears silent is paused.
+        var music = look.music = playing && !aurorBeat.silent();
+        if (music && aurorBeat.followed(look.look)) {
+          look.beat = aurorBeat.beat();
+          // The saver stops asking for a beat that cannot come.
+          var never = aurorBeat.unavailable();
+          if (never) look.beatUnavailable = never;
+        }
         if (!music) return reply(look);
         // The song's title and artist, where the TV names them (lib/auror-song).
         aurorSong.read(function (song) {
@@ -1619,14 +1629,15 @@ function handleHomeRoute(req, res, u, pathname) {
      * children. Nor a poll: /api/home/look every 5 s starts and stops the capture.
      */
     if (pathname === '/api/home/look/beat') {
-      return reply({ ok: true, beat: aurorBeat.followed(homeModule.layout().look) ? aurorBeat.beat() : null });
+      return reply({ ok: true, beat: aurorBeat.followed(homeModule.layout().look) ? aurorBeat.beat() : null,
+        beatUnavailable: aurorBeat.unavailable() });
     }
     if (pathname === '/api/home/jellyfin') return homeModule.jellyfin.shelf(reply);
     if (pathname === '/api/home/jellyfin/status') return reply(homeModule.jellyfin.status());
     if (pathname === '/api/home/search/status') return reply(homeModule.search.status());
     // AUROR's top bar and settings (lib/auror-tv).
     if (pathname === '/api/home/network') return aurorTv.networkStatus(reply);
-    if (pathname === '/api/home/sleep') return reply(aurorTv.sleepStatus());
+    if (pathname === '/api/home/sleep') return aurorTv.sleepStatus(reply);
     if (pathname === '/api/home/ssh') return aurorTv.sshStatus(aurorSshReply(req, u.query, reply));
     if (pathname === '/api/home/jellyfin/image') return homeModule.jellyfin.image(u.query || {}, res);
     if (pathname === '/api/home/weather') return homeModule.weather(reply);
@@ -1776,7 +1787,7 @@ function handleHomeRoute(req, res, u, pathname) {
       }
       if (pathname === '/api/home/autoupdate') return aurorUpdate.setAuto(!!(body && body.auto === true), reply);
       if (pathname === '/api/home/updatenow') return aurorUpdate.updateNow(reply);
-      if (pathname === '/api/home/sleep') return reply(body && body.next === true ? aurorTv.nextSleep() : aurorTv.setSleep(body && body.minutes));
+      if (pathname === '/api/home/sleep') return body && body.next === true ? aurorTv.nextSleep(reply) : aurorTv.setSleep(body && body.minutes, reply);
       if (pathname === '/api/home/poweroff') return aurorTv.powerOff(reply);
       if (pathname === '/api/home/ssh') return aurorSshSwitch(req, res, u, pathname, body, reply);
       if (pathname === '/api/home/start-layout') return homeModule.setHideLgHomeAtStart(body, reply);
@@ -1898,8 +1909,11 @@ function handlePhotosPhone(req, res, u, pathname) {
   if (pathname === '/photos/upload' && req.method === 'POST') {
     if (!postGuard(req, res, 'image/jpeg', true)) return;
     return gallery.upload(req, String(q.kind || ''), String(q.id || ''), function (r) {
-      if (!r.ok) return refuseUpload(req, res, r.error, r.status || 400);
-      answer(r);
+      // Too big is cut off; full or busy is said once the body is in, so the phone reads it, not a lost connection.
+      if (!r.ok && (r.status === 413 || r.status === 411)) return refuseUpload(req, res, r.error, r.status);
+      if (r.ok || req.complete) return answer(r);
+      req.on('end', function () { answer(r); });
+      req.resume();
     });
   }
   if (/^\/photos\/(remove|use|settings)$/.test(pathname) && req.method === 'POST') {

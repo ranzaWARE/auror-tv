@@ -1985,7 +1985,8 @@
       <div class="prot-main">
         <div class="prot-title" data-t="home.search">Search</div>
         <div class="prot-desc" data-t="home.searchDesc">Left of the rows on Glasshouse Home: films and series on this TV’s apps, opened in the app at the title.</div>
-        <div class="pv-note warn" data-t="home.searchPrivacy">What is typed goes to TMDB, to find films and series and where they are to watch in Italy, and to the Jellyfin server linked. Switched off, the magnifier goes and nothing typed leaves the TV.</div>
+        <div class="pv-note warn" id="home-search-privacy-lg" data-t="home.searchPrivacyLg" hidden>What is typed is sent to LG’s search, as with LG’s own Search, and to nowhere else. Switched off, the search mark goes and nothing typed leaves the TV.</div>
+        <div class="pv-note warn" id="home-search-privacy" data-t="home.searchPrivacy">What is typed goes to TMDB, to find films and series and where they are to watch in Italy, and to the Jellyfin server linked. Switched off, the magnifier goes and nothing typed leaves the TV.</div>
         <div class="pv-note warn" id="home-search-blocked" hidden><span id="home-search-blocked-text"></span> <a href="?tab=privacy" onclick="event.preventDefault(); showTab('privacy'); const ad = q('pv-adv'); if (ad) { ad.open = true; ad.scrollIntoView({ block: 'start' }); }" data-t="home.searchBlockedLink">Open the ad blocker</a></div>
       </div>
       <div class="prot-status"><button type="button" class="pill idle" id="home-search" onclick="homeSearch()">&mdash;</button></div>
@@ -2082,7 +2083,7 @@
   <!-- AUROR's own on Glasshouse Home, as its settings on the TV have them (assets/ui/auror.js) -->
   <div id="auror-sec">
   <div class="pv-g" translate="no">AUROR</div>
-  <div class="sub" data-t="auror.desc">What Glasshouse Home’s settings on the TV change, from here: the greeting, the sleep timer, the photos behind Home, Immich, Home Assistant and SSH; and the computer Steam Link wakes.</div>
+  <div class="sub" data-t="auror.desc">What Glasshouse Home’s settings on the TV change, from here: the greeting, the sleep timer, the photos behind Home, Immich, Home Assistant, SSH and automatic updates; and the computer Steam Link wakes.</div>
   <div class="prot-table">
     <div class="prot-row">
       <div class="prot-main">
@@ -2162,6 +2163,13 @@
         <div class="prot-desc" id="auror-ssh-state">&mdash;</div>
       </div>
       <div class="prot-status"><button type="button" class="pill idle" id="auror-ssh" onclick="aurorSsh()">&mdash;</button></div>
+    </div>
+    <div class="prot-row">
+      <div class="prot-main">
+        <div class="prot-title" data-t="auror.autoUpdate">Automatic updates</div>
+        <div class="prot-desc" id="auror-update-state">&mdash;</div>
+      </div>
+      <div class="prot-status"><button type="button" class="pill idle" id="auror-update" onclick="aurorAutoUpdate()">&mdash;</button></div>
     </div>
     <div class="prot-row">
       <div class="prot-main">

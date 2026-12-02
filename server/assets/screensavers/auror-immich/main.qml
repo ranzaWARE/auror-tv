@@ -38,7 +38,11 @@ WebOSWindow {
     property int at: 0
     // The image the next photo loads into; the other is on screen.
     property bool intoA: true
-    property bool photos: items.length > 0
+    // A photo on screen, not only a list of them: until one shows, the time stays large and wandering.
+    property bool photos: false
+    // What each image is loading, for its caption: the hourly list may change under it.
+    property var loadingA: null
+    property var loadingB: null
 
     function two(n) { return n < 10 ? "0" + n : "" + n }
 
@@ -83,7 +87,7 @@ WebOSWindow {
     Text {
         id: caption
         x: 96 + win.driftX
-        y: win.height - 84 - height
+        y: win.height - 84 - height + win.driftY
         visible: win.photos
         font.family: grotesk.status === FontLoader.Ready ? grotesk.name : ""
         font.pixelSize: 30
@@ -95,7 +99,7 @@ WebOSWindow {
     Text {
         id: clock
         x: win.photos ? win.width - 96 - width + win.driftX : (win.width - width) / 2 + win.driftX
-        y: win.photos ? win.height - 76 - height : (win.height - height) / 2 + win.driftY
+        y: win.photos ? win.height - 76 - height + win.driftY : (win.height - height) / 2 + win.driftY
         font.family: grotesk.status === FontLoader.Ready ? grotesk.name : ""
         font.pixelSize: win.photos ? 64 : 200
         font.weight: Font.Light
@@ -107,7 +111,7 @@ WebOSWindow {
     property real driftX: 0
     property real driftY: 0
 
-    // The time and caption wander a few pixels, so nothing stays lit in one place.
+    // The time and caption wander a few pixels each way, so nothing stays lit in one place.
     ParallelAnimation {
         id: glide
         NumberAnimation { id: glideX; target: win; property: "driftX"; duration: 180000; easing.type: Easing.InOutSine }
@@ -117,7 +121,7 @@ WebOSWindow {
 
     function wander() {
         glideX.to = (Math.random() * 2 - 1) * (win.photos ? 24 : 90);
-        glideY.to = (Math.random() * 2 - 1) * (win.photos ? 0 : 60);
+        glideY.to = (Math.random() * 2 - 1) * (win.photos ? 16 : 60);
         glide.start();
     }
 
@@ -129,7 +133,8 @@ WebOSWindow {
         win.intoA = !win.intoA;
         nearer.target = img;
         nearer.restart();
-        var it = win.items[(win.at + win.items.length - 1) % win.items.length];
+        win.photos = true;
+        var it = img === picA ? win.loadingA : win.loadingB;
         caption.text = it ? win.when(it.date) + (it.place ? (it.date ? "  ·  " : "") + it.place : "") : "";
     }
 
@@ -148,7 +153,7 @@ WebOSWindow {
         var it = win.items[win.at % win.items.length];
         win.at = win.at + 1;
         var url = win.origin + "/api/home/immich/thumb?id=" + it.id + "&size=preview";
-        if (win.intoA) picA.source = url; else picB.source = url;
+        if (win.intoA) { win.loadingA = it; picA.source = url; } else { win.loadingB = it; picB.source = url; }
     }
 
     // The language Home was last shown in, from the server: the saver has none of its own.
@@ -177,7 +182,9 @@ WebOSWindow {
                 if (r && r.items && r.items.length) {
                     var first = !win.items.length;
                     win.items = r.items;
-                    win.at = 0;
+                    // The list is kept an hour: a start within it begins somewhere else in it.
+                    // Asked again before any photo showed, it goes on from where it was.
+                    win.at = first ? Math.floor(Math.random() * r.items.length) : win.photos ? 0 : win.at;
                     if (first) win.next();
                 }
             } catch (e) { }

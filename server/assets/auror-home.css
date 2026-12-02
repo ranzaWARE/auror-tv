@@ -412,6 +412,7 @@ body{font-family:"Space Grotesk",sans-serif !important;color:#e0e4ea !important}
 /* ---- Search: a button beside the theme and the settings, and its panel over the right of the screen ---- */
 #rail{display:none !important}
 .no-search #btnSearch{display:none}
+.no-power #btnPower{display:none}
 #finder{z-index:5;left:auto;right:0;width:1040px;padding:120px 120px 0 72px;background:#1c2028;
   border-left:1px solid rgba(255,255,255,.08);box-shadow:-24px 0 60px rgba(0,0,0,.35);
   -webkit-transform:translateX(100%);transform:translateX(100%)}
@@ -446,8 +447,9 @@ body{font-family:"Space Grotesk",sans-serif !important;color:#e0e4ea !important}
 .light .hit .else{color:#5d6472}
 
 /* ---- The greeting over the Top Shelf's left, a new line each time Home comes back ---- */
+/* Two lines at most, so a long line with the owner's name keeps the name; the shelf starts at 208px. */
 #greet{position:absolute;left:128px;top:62px;right:900px;font-size:34px;font-weight:300;letter-spacing:-.3px;line-height:1.2;color:#e0e4ea;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0}
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;opacity:0}
 #greet.in{opacity:1;-webkit-transition:opacity .6s ease-out;transition:opacity .6s ease-out}
 .light #greet{color:#111827}
 
