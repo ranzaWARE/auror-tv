@@ -51,9 +51,13 @@ function aurorRefuse(req, res, pathname, error) {
   return true;
 }
 
-// Home Assistant's panel acts with the owner's long-lived token, so not even the dashboard's token opens it.
+// Home Assistant's panel acts with the owner's long-lived token, and Immich's and
+// Jellyfin's routes fetch with the owner's keys, so not even the dashboard's token
+// opens them. Only the panel's refusal reaches a page; the others stay in English.
 function aurorTvOnly(req, res, pathname) {
-  return aurorFromTVPage(req) ? false : aurorRefuse(req, res, pathname, msg('srv.auror.haTvOnly', 'Home Assistant\'s panel answers only the TV itself.'));
+  if (aurorFromTVPage(req)) return false;
+  return aurorRefuse(req, res, pathname, pathname.indexOf('/api/home/ha/') === 0
+    ? msg('srv.auror.haTvOnly', 'Home Assistant\'s panel answers only the TV itself.') : 'This answers only the TV itself.');
 }
 
 // The token as authed() reads it. Unlike authed(), a request from the TV is
@@ -1632,14 +1636,14 @@ function handleHomeRoute(req, res, u, pathname) {
       return reply({ ok: true, beat: aurorBeat.followed(homeModule.layout().look) ? aurorBeat.beat() : null,
         beatUnavailable: aurorBeat.unavailable() });
     }
-    if (pathname === '/api/home/jellyfin') return homeModule.jellyfin.shelf(reply);
+    if (pathname === '/api/home/jellyfin') return aurorTvOnly(req, res, pathname) || homeModule.jellyfin.shelf(reply);
     if (pathname === '/api/home/jellyfin/status') return reply(homeModule.jellyfin.status());
     if (pathname === '/api/home/search/status') return reply(homeModule.search.status());
     // AUROR's top bar and settings (lib/auror-tv).
     if (pathname === '/api/home/network') return aurorTv.networkStatus(reply);
     if (pathname === '/api/home/sleep') return aurorTv.sleepStatus(reply);
     if (pathname === '/api/home/ssh') return aurorTv.sshStatus(aurorSshReply(req, u.query, reply));
-    if (pathname === '/api/home/jellyfin/image') return homeModule.jellyfin.image(u.query || {}, res);
+    if (pathname === '/api/home/jellyfin/image') return aurorTvOnly(req, res, pathname) || homeModule.jellyfin.image(u.query || {}, res);
     if (pathname === '/api/home/weather') return homeModule.weather(reply);
     if (pathname === '/api/home/info') return homeModule.info(reply);
     if (pathname === '/api/home/weather/places') {
@@ -1657,22 +1661,22 @@ function handleHomeRoute(req, res, u, pathname) {
         send(res, status, JSON.stringify({ ok: false, error: error }));
       }, 'image/jpeg');
     }
-    if (pathname === '/api/home/photo') return sendPhoto(req, res, u);
+    if (pathname === '/api/home/photo') return aurorTvOnly(req, res, pathname) || sendPhoto(req, res, u);
     if (pathname === '/api/home/gallery') return reply(homeModule.gallery.status());
     // Immich (lib/auror-immich): what the view shows, through this server with the key added.
     if (pathname === '/api/home/immich/status') return reply(homeModule.immich.status());
     if (pathname === '/api/home/immich/albums') return homeModule.immich.albums(reply);
-    if (pathname === '/api/home/immich/album') return homeModule.immich.album(String(u.query && u.query.id || ''), reply);
-    if (pathname === '/api/home/immich/thumb') return homeModule.immich.thumb(u.query || {}, res);
+    if (pathname === '/api/home/immich/album') return aurorTvOnly(req, res, pathname) || homeModule.immich.album(String(u.query && u.query.id || ''), reply);
+    if (pathname === '/api/home/immich/thumb') return aurorTvOnly(req, res, pathname) || homeModule.immich.thumb(u.query || {}, res);
     // Home Assistant's panel (lib/auror-ha), through this server with the token added.
     if (pathname === '/api/home/ha/status') return reply(aurorHa.status());
     if (pathname === '/api/home/wake') return reply(aurorWake.status());
     if (pathname === '/api/home/ha/states') return aurorTvOnly(req, res, pathname) || aurorHa.states(reply);
     if (pathname === '/api/home/ha/camera') return aurorTvOnly(req, res, pathname) || aurorHa.camera(u.query || {}, res);
-    if (pathname === '/api/home/immich/memories') return homeModule.immich.memories(String(u.query && u.query.day || ''), reply);
+    if (pathname === '/api/home/immich/memories') return aurorTvOnly(req, res, pathname) || homeModule.immich.memories(String(u.query && u.query.day || ''), reply);
     // For the AUROR · Immich screen saver, which asks from the TV itself.
-    if (pathname === '/api/home/immich/saver') return homeModule.immich.saverPhotos(reply);
-    if (pathname === '/api/home/immich/video') return homeModule.immich.video(u.query || {}, req, res);
+    if (pathname === '/api/home/immich/saver') return aurorTvOnly(req, res, pathname) || homeModule.immich.saverPhotos(reply);
+    if (pathname === '/api/home/immich/video') return aurorTvOnly(req, res, pathname) || homeModule.immich.video(u.query || {}, req, res);
     if (pathname === '/api/home/recents') return homeModule.recentApps.list(reply);
     if (pathname === '/api/home/recents/image') {
       var snapshot = homeModule.recentApps.imagePath(u.query && u.query.id);

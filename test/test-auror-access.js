@@ -1,5 +1,6 @@
-/* Who may reach AUROR's Home Assistant panel and SSH switch through
- * routes.handleRequest: the HA panel only the TV's own pages, the SSH switch
+/* Who may reach AUROR's Home Assistant panel, Immich and Jellyfin routes and
+ * SSH switch through routes.handleRequest: the HA panel and the routes that
+ * fetch with the owner's keys only the TV's own pages, the SSH switch
  * those or a device on the network presenting the token. A page reached
  * through a rebinding name (evil.example resolving to 127.0.0.1) is refused
  * either way. Timers and Date.now run on a fake clock. Strict ES5. */
@@ -57,7 +58,24 @@ aurorTv.init({
   sshkeys: { status: function (cb) { cb({ passwordNow: true, passwordAfterReboot: true, keys: [] }); } }
 });
 var config = { token: '', allowControl: true, host: '::' };
-routes.init({ config: config, home: { enabled: function () { return true; } } });
+// Immich, Jellyfin and the background photos answer here without the network, noting each route reached.
+var reached = [];
+function answers(name) {
+  return function () {
+    reached.push(name);
+    var last = arguments[arguments.length - 1];
+    if (typeof last === 'function') return last({ ok: true });
+    last.writeHead(200);
+    last.end();
+  };
+}
+routes.init({ config: config, home: {
+  enabled: function () { return true; },
+  immich: { thumb: answers('thumb'), video: answers('video'), album: answers('album'), albums: answers('albums'),
+    memories: answers('memories'), saverPhotos: answers('saverPhotos'), setSaverAlbum: answers('setSaverAlbum') },
+  jellyfin: { shelf: answers('shelf'), image: answers('image') },
+  gallery: { file: function () { reached.push('photo'); return null; } }
+} });
 
 function setConfig(token, allowControl) {
   config.token = token;
@@ -163,6 +181,55 @@ row('HA act from another site', function () {
   assert.strictEqual(r.json.error, 'cross-origin request refused');
 });
 done('camera and act likewise; the token does not open them, and another site is refused');
+
+// ---- What fetches with the owner's Immich and Jellyfin keys, and the background photos: the TV's own pages only
+var TV_ONLY = [
+  ['/api/home/immich/thumb?id=x&size=preview', 'thumb'], ['/api/home/immich/video?id=x', 'video'],
+  ['/api/home/immich/album?id=x', 'album'], ['/api/home/immich/memories?day=2026-12-05', 'memories'],
+  ['/api/home/immich/saver', 'saverPhotos'], ['/api/home/jellyfin', 'shelf'],
+  ['/api/home/jellyfin/image?id=x', 'image'], ['/api/home/photo?id=x', 'photo']
+];
+function tryRoute(url, from, host) {
+  reached = [];
+  var r = request({ url: url, from: from, host: host });
+  r.reached = reached.slice();
+  return r;
+}
+setConfig('', true);
+TV_ONLY.forEach(function (route) {
+  row(route[0] + ' from the TV', function () {
+    ['127.0.0.1:8080', 'localhost:8080'].forEach(function (host) {
+      var r = tryRoute(route[0], '127.0.0.1', host);
+      assert.notStrictEqual(r.statusCode, 403, host);
+      assert.deepEqual(r.reached, [route[1]], host);
+    });
+  });
+  row(route[0] + ' from the network or a rebinding page', function () {
+    [[LAN, '192.168.8.2:8080'], ['127.0.0.1', 'evil.example:8080']].forEach(function (caller) {
+      var r = tryRoute(route[0], caller[0], caller[1]);
+      assert.strictEqual(r.statusCode, 403, caller.join(' '));
+      assert.strictEqual(r.json.error, 'This answers only the TV itself.');
+      assert.deepEqual(r.reached, [], caller.join(' '));
+    });
+  });
+});
+setConfig('secret', true);
+TV_ONLY.forEach(function (route) {
+  row(route[0] + ' from the network with the token', function () {
+    var r = tryRoute(route[0] + (route[0].indexOf('?') === -1 ? '?' : '&') + 'k=secret', LAN, '192.168.8.2:8080');
+    assert.strictEqual(r.statusCode, 403);
+    assert.deepEqual(r.reached, []);
+  });
+});
+setConfig('', true);
+row('immich/albums and choosing the saver\'s album from the network', function () {
+  assert.deepEqual(tryRoute('/api/home/immich/albums', LAN, '192.168.8.2:8080').reached, ['albums']);
+  reached = [];
+  var r = request({ url: '/api/home/immich/saver', method: 'POST', from: LAN, host: '192.168.8.2:8080', body: { album: null } });
+  assert.strictEqual(r.statusCode, 200);
+  assert.deepEqual(reached, ['setSaverAlbum']);
+});
+done('Immich, Jellyfin and photo routes answer only the TV, token or not; the album list and chooser stay open');
 
 // ---- The SSH switch: the TV's own pages, or the network with the token
 setConfig('', true);
