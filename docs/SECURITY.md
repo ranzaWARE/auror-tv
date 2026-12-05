@@ -22,6 +22,14 @@ it before exposing it more widely.
 - No CORS headers are sent, so other websites cannot read your telemetry from
   your browser. Cross-origin `POST`s are refused, and `/api/control` requires
   `Content-Type: application/json`.
+- **Home's Immich and Jellyfin pictures answer only the TV.** The routes that
+  fetch with the owner's keys for Home (Immich's photos, videos, albums,
+  memories and the Immich screen saver's photos; Jellyfin's Continue watching
+  and artwork), and the photos uploaded from a phone for Home's background,
+  answer only the TV's own pages, token or not, as Home Assistant's panel
+  does. Immich's list of albums stays open for the dashboard's album chooser:
+  names, counts and dates, and no picture. Search, when it is on, still asks
+  Jellyfin for what a device on the network types, and returns the titles.
 - Remember the wider context: rooted webOS exposes an **unauthenticated root
   telnet on port 23**. That is a far bigger exposure than this server, and it
   is worth closing off if you have not already.
