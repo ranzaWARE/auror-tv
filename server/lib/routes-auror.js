@@ -71,9 +71,26 @@ function aurorRefuse(req, res, pathname, error) {
   return true;
 }
 
-// Home Assistant's panel acts with the owner's long-lived token, so not even the dashboard's token opens it.
+/*
+ * What answers only the TV's own pages, not even the dashboard's token opening
+ * it: Home Assistant's panel, which acts with the owner's long-lived token,
+ * what is fetched with the owner's Immich and Jellyfin keys, and the photos
+ * behind Home. Only the panel's refusal reaches a page.
+ */
+var TV_ONLY = {
+  '/api/home/ha/states': true, '/api/home/ha/camera': true, '/api/home/ha/act': true,
+  '/api/home/immich/album': true, '/api/home/immich/thumb': true, '/api/home/immich/video': true, '/api/home/immich/memories': true,
+  '/api/home/jellyfin': true, '/api/home/jellyfin/image': true, '/api/home/photo': true
+};
+// The same for a GET alone: the dashboard POSTs here to choose the screen saver's album.
+var TV_ONLY_GET = { '/api/home/immich/saver': true };
+
+// True when refused, the reply sent.
 function aurorTvOnly(req, res, pathname) {
-  return aurorFromTVPage(req) ? false : aurorRefuse(req, res, pathname, msg('srv.auror.haTvOnly', 'Home Assistant\'s panel answers only the TV itself.'));
+  if (!TV_ONLY[pathname] && !(req.method === 'GET' && TV_ONLY_GET[pathname])) return false;
+  if (aurorFromTVPage(req)) return false;
+  return aurorRefuse(req, res, pathname, pathname.indexOf('/api/home/ha/') === 0
+    ? msg('srv.auror.haTvOnly', 'Home Assistant\'s panel answers only the TV itself.') : 'This answers only the TV itself.');
 }
 
 // The token as authed() in lib/routes reads it. Unlike authed(), a request
@@ -187,15 +204,15 @@ function handleHomeGet(req, res, u, pathname, reply) {
     // Home Assistant's panel (lib/auror-ha), through this server with the token added.
     '/api/home/ha/status': function () { reply(aurorHa.status()); },
     '/api/home/wake': function () { reply(aurorWake.status()); },
-    '/api/home/ha/states': function () { aurorTvOnly(req, res, pathname) || aurorHa.states(reply); },
-    '/api/home/ha/camera': function () { aurorTvOnly(req, res, pathname) || aurorHa.camera(q, res); },
+    '/api/home/ha/states': function () { aurorHa.states(reply); },
+    '/api/home/ha/camera': function () { aurorHa.camera(q, res); },
     '/api/home/immich/memories': function () { homeModule.immich.memories(String(q.day || ''), reply); },
     // For the AUROR · Immich screen saver, which asks from the TV itself.
     '/api/home/immich/saver': function () { homeModule.immich.saverPhotos(reply); },
     '/api/home/immich/video': function () { homeModule.immich.video(q, req, res); }
   };
   if (!Object.prototype.hasOwnProperty.call(routes, pathname)) return false;
-  routes[pathname]();
+  if (!aurorTvOnly(req, res, pathname)) routes[pathname]();
   return true;
 }
 
@@ -235,7 +252,7 @@ function handleHomePost(req, res, u, pathname, body, reply) {
     '/api/home/immich/pair': function () { reply(homeModule.immich.pair(lanOrigin())); },
     '/api/home/ha/pair': function () { reply(aurorHa.pair(lanOrigin())); },
     '/api/home/ha/forget': function () { aurorHa.forget(reply); },
-    '/api/home/ha/act': function () { aurorTvOnly(req, res, pathname) || aurorHa.act(body, reply); },
+    '/api/home/ha/act': function () { aurorHa.act(body, reply); },
     '/api/home/ha/dashboard': function () { aurorHa.openDashboard(reply); },
     // The computer Steam Link wakes (lib/auror-wake).
     '/api/home/wake': function () { aurorWake.save(body, reply); },
@@ -245,7 +262,7 @@ function handleHomePost(req, res, u, pathname, body, reply) {
     '/api/home/immich/saver': function () { homeModule.immich.setSaverAlbum(body && body.album !== undefined ? body.album : null, reply); }
   };
   if (!Object.prototype.hasOwnProperty.call(routes, pathname)) return false;
-  routes[pathname]();
+  if (!aurorTvOnly(req, res, pathname)) routes[pathname]();
   return true;
 }
 
