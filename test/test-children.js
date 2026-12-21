@@ -73,6 +73,23 @@ function inheritedChecks() {
     assert.equal(code, 0);
     assert.equal(out, 'a  b $HOME "q"\n', 'the program gets its arguments as given, found in PATH');
     console.log('  ✓ a long-lived child is started through sh with its arguments unchanged');
+    wideDescriptor();
+  });
+}
+
+// A descriptor from 10 up, as a CI runner hands down: dash cannot close it, and must still start the program.
+function wideDescriptor() {
+  var run = children.withoutInherited('echo', ['wide'], true);
+  var stdio = ['ignore', 'pipe', 'ignore'];
+  while (stdio.length < 11) stdio.push('ignore');
+  stdio[10] = 'pipe';
+  var out = '';
+  var child = require('child_process').spawn(run.cmd, run.args, { stdio: stdio });
+  child.stdout.on('data', function (d) { out += d; });
+  child.on('close', function (code) {
+    assert.equal(code, 0, 'started with descriptor 10 open');
+    assert.equal(out, 'wide\n');
+    console.log('  ✓ a descriptor from 10 up does not stop the program starting');
     console.log('ALL test-children.js assertions passed!\n');
     process.exit(0);
   });
