@@ -44,6 +44,26 @@ function createMockRes(cb) {
   return res;
 }
 
+(function testDebugAccess() {
+  var logs = require('../server/lib/logs');
+  function check(enabled, fixed, minutes, expected) {
+    routes.init({ config: { allowControl: enabled, web: { enabled: false } }, logs: logs, debugConfigured: fixed });
+    var req = createMockReq({ method: 'POST', url: '/api/logs/debug', headers: { 'content-type': 'application/json' } });
+    var res = createMockRes();
+    routes.handleRequest(req, res);
+    req.emit('data', JSON.stringify({ minutes: minutes }));
+    req.emit('end');
+    assert.strictEqual(res.statusCode, expected);
+  }
+  check(false, false, 30, 403);
+  check(true, true, 30, 403);
+  check(true, false, 999, 400);
+  check(true, false, 30, 200);
+  assert.ok(logs.debugRemaining(Date.now()) > 0);
+  check(true, false, 0, 200);
+  assert.strictEqual(logs.debugRemaining(Date.now()), 0);
+})();
+
 // 1. Constants and exports integrity
 (function testExports() {
   assert.strictEqual(typeof routes.init, 'function');
@@ -115,6 +135,27 @@ function createMockRes(cb) {
   console.log('  \u2713 ambient integration state and write permissions');
 })();
 
+// The keys endpoint says whether they can be set, so a page that asks for the
+// keys alone can keep its tiles live.
+(function testRemoteKeysWritable() {
+  var cfg = { allowControl: false, web: { enabled: false }, port: 8080 };
+  var asked = 0;
+  routes.init({ config: cfg, remoteKeys: { getRemoteKeys: function (cb) {
+    asked++;
+    cb({ ok: true, supported: true, keys: [{ key: 'kbdF1', title: 'F1', action: 'lg', id: '' }], choices: [] });
+  } } });
+  [false, true].forEach(function (writable) {
+    cfg.allowControl = writable;
+    routes.handleRequest(createMockReq({ url: '/api/remotekeys' }), createMockRes(function (res) {
+      assert.strictEqual(res.statusCode, 200);
+      assert.strictEqual(JSON.parse(res.body).writable, writable);
+    }));
+  });
+  assert.strictEqual(asked, 2);
+  routes.init({ config: cfg });
+  console.log('  \u2713 the keys endpoint reports whether keys can be set');
+})();
+
 // The setup state gives the local addresses and the name, each with the port.
 (function testSetupStateAddress() {
   var origInterfaces = os.networkInterfaces;
@@ -160,6 +201,31 @@ function createMockRes(cb) {
   console.log('  ✓ fromTV correctly recognizes local loopback addresses');
 })();
 
+// 3b. The dashboard page sets the tvweb_k cookie only for a ?k= that is the
+// token: HttpOnly, so the page's scripts cannot read it, and SameSite=Strict,
+// so another site's page never sends it.
+(function testTokenCookie() {
+  var assetsDir = path.join(__dirname, '..', 'server', 'assets');
+  function assetPath(sub) { var p = path.join(assetsDir, sub); return fs.existsSync(p) ? p : null; }
+  routes.init({ config: { token: 'secret-token-123', web: { enabled: true } }, assetDirs: [assetsDir], assetPath: assetPath });
+  routes.loadUI();
+  function page(url) {
+    var got = null;
+    routes.handleRequest(createMockReq({ url: url, remoteAddress: '192.168.1.100' }), createMockRes(function (r) { got = r; }));
+    return got;
+  }
+  var right = page('/?k=secret-token-123');
+  assert.ok(right && right.statusCode === 200, 'the page is served');
+  var cookie = right.headers['Set-Cookie'];
+  assert.ok(/^tvweb_k=secret-token-123;/.test(cookie), cookie);
+  assert.ok(/; HttpOnly/.test(cookie) && /; SameSite=Strict/.test(cookie) && /; Path=\//.test(cookie), cookie);
+  assert.strictEqual(page('/?k=wrong-token').headers['Set-Cookie'], undefined, 'not for a wrong token');
+  assert.strictEqual(page('/').headers['Set-Cookie'], undefined, 'not without ?k=');
+  routes.init({ config: { token: '', web: { enabled: true } }, assetDirs: [assetsDir], assetPath: assetPath });
+  assert.strictEqual(page('/?k=anything').headers['Set-Cookie'], undefined, 'not where no token is set');
+  console.log('  \u2713 the page sets the token cookie only for the right ?k=, HttpOnly and SameSite=Strict');
+})();
+
 // 3. Authentication (authed)
 (function testAuthed() {
   var conf = { token: 'secret-token-123', web: { enabled: false } };
@@ -194,6 +260,22 @@ function createMockRes(cb) {
   assert.strictEqual(routes.authed({ k: 'secret-token-12' }, remoteReq), false);
   assert.strictEqual(routes.authed({ k: '' }, remoteReq), false);
   assert.strictEqual(routes.authed({ k: ['secret-token-123', 'x'] }, remoteReq), false);
+
+  // The tvweb_k cookie set on the first ?k= visit is a third way, for a home
+  // screen shortcut whose storage is not the browser's. A malformed value is
+  // no cookie, never an exception: any client can send one.
+  function withCookie(value) {
+    return createMockReq({ remoteAddress: '192.168.1.100', headers: { cookie: value } });
+  }
+  assert.strictEqual(routes.authed({}, withCookie('tvweb_k=secret-token-123')), true);
+  assert.strictEqual(routes.authed({}, withCookie('other=1; tvweb_k=secret-token-123; more=2')), true);
+  assert.strictEqual(routes.authed({}, withCookie('tvweb_k=secret%2Dtoken%2D123')), true);
+  assert.strictEqual(routes.authed({}, withCookie('tvweb_k=wrong-token')), false);
+  assert.strictEqual(routes.authed({}, withCookie('tvweb_k=secret-token-12')), false);
+  assert.strictEqual(routes.authed({}, withCookie('xtvweb_k=secret-token-123')), false);
+  assert.strictEqual(routes.authed({}, withCookie('tvweb_k=')), false);
+  assert.strictEqual(routes.authed({}, withCookie('tvweb_k=%E0')), false, 'malformed: no cookie, and no throw');
+  assert.strictEqual(routes.authed({}, withCookie('tvweb_k=%')), false);
 
   // No token configured: all are allowed
   routes.init({ config: { token: '', web: { enabled: false } } });
@@ -1713,6 +1795,26 @@ function createMockRes(cb) {
       });
     });
   });
+})();
+
+(function testHomeWheelReachesItsStream() {
+  // The stream is opened in lib/routes-home and the wheel's steps come through lib/routes.
+  var active = true;
+  routes.init({ config: { allowControl: false, token: '', web: { enabled: true } },
+    home: { wheelActive: function () { return active; } } });
+  var res = createMockRes();
+  res.written = [];
+  res.write = function (chunk) { res.written.push(String(chunk)); return true; };
+  res.on = function () {};
+  routes.handleRequest(createMockReq({ url: '/api/home/wheel' }), res);
+  assert.strictEqual(res.statusCode, 200);
+  routes.homeWheel(1);
+  routes.homeWheel(-1);
+  assert.deepEqual(res.written.slice(1), ['data: 1\n\n', 'data: -1\n\n'], 'each notch reaches the page');
+  active = false;
+  routes.homeWheel(1);
+  assert.strictEqual(res.written.length, 3, 'nothing while Home is not taking the wheel');
+  console.log('  ✓ the wheel\'s steps reach the stream Home opened');
 })();
 
 console.log('ALL test-routes.js assertions passed!');

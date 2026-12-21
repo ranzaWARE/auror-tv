@@ -1,5 +1,5 @@
 /*
- * test/test-iptv-timeshift.js - pausing live Internet TV: lib/iptv-timeshift
+ * test/test-iptv-timeshift.js - pausing live IPTV: lib/iptv-timeshift
  * starting the real worker, which records a local provider's MPEG-TS stream
  * through curl into a folder standing in for a USB stick and serves it back
  *
@@ -20,11 +20,11 @@ console.log('Running test-iptv-timeshift.js ...');
 // Home's band: how long a pause can last and how far behind live, as a clock.
 (function () {
   var vm = require('vm');
-  var src = fs.readFileSync(path.join(__dirname, '..', 'server', 'assets', 'home.html'), 'utf8');
-  var start = src.indexOf('  function clockText(secs) {');
-  var end = src.indexOf('\n  }\n', start);
-  assert.ok(start !== -1 && end !== -1, 'clockText is in home.html');
-  var clockText = vm.runInNewContext(src.slice(start, end + 5) + '\nclockText');
+  var src = fs.readFileSync(path.join(__dirname, '..', 'server', 'assets', 'home-iptv-ui.js'), 'utf8');
+  var start = src.indexOf('    function clockText(secs) {');
+  var end = src.indexOf('\n    }\n', start);
+  assert.ok(start !== -1 && end !== -1, 'clockText is in home-iptv-ui.js');
+  var clockText = vm.runInNewContext(src.slice(start, end + 7) + '\nclockText');
   assert.equal(clockText(0), '0:00 min');
   assert.equal(clockText(65.4), '1:05 min');
   assert.equal(clockText(-3), '0:00 min');
@@ -235,13 +235,17 @@ step('a rewind further than the stick holds starts at its oldest packet', functi
 });
 
 step('forward to no seconds behind is the live point again', function (done) {
-  var p = play(url + '?behind=0');
-  waitFor(function () { return p.seqs().length; }, function () {
-    assert.ok(p.seqs()[0] >= sent - 4, 'near live: ' + p.seqs()[0]);
-    first.req.abort();
-    p.req.abort();
-    done();
-  }, 'live packets');
+  // The live point is what the recording has written. Asked before it had the
+  // last packets sent, a slow runner started at 316 of 325.
+  waitFor(function () { return report() && report()[0] >= sent * PACKET; }, function () {
+    var p = play(url + '?behind=0');
+    waitFor(function () { return p.seqs().length; }, function () {
+      assert.ok(p.seqs()[0] >= sent - 4, 'near live: ' + p.seqs()[0]);
+      first.req.abort();
+      p.req.abort();
+      done();
+    }, 'live packets');
+  }, 'the recording to catch up');
 });
 
 step('another channel\'s play ends the recording and empties the folder', function (done) {

@@ -620,6 +620,8 @@ body{font-family:"Space Grotesk",sans-serif !important;color:#e0e4ea !important}
 .arranging #shelf #preview{display:none}
 /* Internet TV's guide under the Top Shelf, which names the programme in focus beside its preview, as the rows sit. */
 #guide{top:600px;background:#14171d}
+/* Below the Top Shelf in either of Glasshouse's guide layouts, whose own tops (home-iptv.css) load later. */
+html:not(.iptvapp) #stage.guiding #guide{top:600px}
 .light #guide{background:#f3f4f6}
 .guiding #rowsView{visibility:hidden}
 .guiding #shelfTitle,.guiding #shelfSub{max-width:1000px}
@@ -627,3 +629,14 @@ body{font-family:"Space Grotesk",sans-serif !important;color:#e0e4ea !important}
 #shelf #preview.full{left:8px;top:8px;right:auto;width:1920px;height:1080px;border-radius:0;box-shadow:none}
 /* Glasshouse's news strip runs along the bottom, below the rows. */
 .has-news #rowsView{bottom:96px}
+
+/* The guide's waits and the IPTV app (html.guidewait, html.iptvapp) hide
+   #stage's children but the guide and the player's panels: in AUROR's view
+   those sit one level down, in #drift, so the rule is repeated there:
+   #drift itself, which Glasshouse's longer selectors hide, is shown. */
+html.guidewait #stage>#drift,html.iptvapp #stage>#drift{visibility:visible !important}
+html.guidewait #drift>*:not(#guide){visibility:hidden}
+html.iptvapp #drift>*:not(#guide):not(#player):not(#adder):not(#pinpad):not(#lmenu):not(#iptvEmpty):not(#toast):not(#fault):not(#shelf){visibility:hidden}
+/* The IPTV app has Glasshouse's guide layout, the guide's own clock in its header: of the Top Shelf only the picture shows. */
+html.iptvapp #shelf>*:not(#preview){visibility:hidden}
+html.iptvapp #shelf{background:none;box-shadow:none}

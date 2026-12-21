@@ -14,7 +14,9 @@ rest. Over hours, every pixel should be lit for about the same time.
 * Nothing stays still. A clock or a card moves; Clock moves every minute.
 * No fixed center. Tunnels and radial bursts wear the middle of the panel, so
   their center wanders over the whole screen.
-* Colors turn. Blue subpixels age fastest, and LG's WRGB panels wear the white
+* For clocks and readings, move the whole display and respect the selected
+  color. See the [Glasshouse design language](design-language.md#screen-savers).
+* In generative artwork, colors turn. Blue subpixels age fastest, and LG's WRGB panels wear the white
   subpixel on bright or near-white areas held in place. Filament, Currents and
   Veils turn the whole color wheel every five minutes, slowly enough not to be
   seen moving.
@@ -97,10 +99,18 @@ hours.
   that the JavaScript moving blocks and sparks. Half-rings cut by `clip`
   inside an item rotating with the road ended the screen saver 18 s in there,
   and a 512×512 layer per ring made it lag; shapes are drawn by shaders.
-* Shader screen savers have run on a CX and nothing older. On a B8 (4×
-  Cortex-A53 at up to 1 GHz, 32-bit; Mali-T820 MP2) they are expected to load,
-  as nothing they use is newer than Qt 5.6, but how fast they run there has not
-  been measured.
+* Fireworks reconstructs a star's trail from its 3D flight path. Each
+  vertex samples a different instant along the path. The stars in one
+  burst share a grid, and the drifting embers share a second grid.
+  Smoke is shaded on a 32 × 32 grid around the burst. There is no
+  full-screen blur or history buffer.
+* Pelagia draws the bell, six oral arms and 24 tentacles of each jellyfish
+  with vertex shaders. Each set of tentacles shares one grid. Pinching both
+  edges together between strands keeps the triangles joining them invisible.
+  Distant jellyfish use fewer vertices. On an OLED65B8SLC (webOS 4.4.3),
+  Pelagia averaged 59.4 fps over 90 seconds and used 15.3% of one CPU core
+  over 96 seconds in a standalone QML window. The dim setting averaged
+  59.3 fps over a separate 14 seconds.
 
 ### Resolution
 
@@ -239,8 +249,8 @@ saver is the one on the TV, the server answers for its configured entities and
 would. The `entities` map in `saver.json` supplies the default entity ID for each
 slot, which users can override (along with an optional display `label`) on the
 **Screensaver** tab without editing `saver.json`. It needs `homeAssistant.url`
-and `homeAssistant.token` configured via the **HA & MQTT** tab
-(**Home Assistant API**) or `config.json`; without them the address answers 503
+and `homeAssistant.token` configured via the **Home Assistant** tab
+(**Connect to Home Assistant**) or `config.json`; without them the address answers 503
 and the screen saver draws whatever it can without it.
 
 A saver with many readings can declare `ha-all` in `uses` instead, and read

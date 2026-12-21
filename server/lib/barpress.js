@@ -34,7 +34,7 @@
 
 var monotonicMs = require('./util').monotonicMs;
 
-var APPS = { 'com.tvweb.homebar': true, 'com.tvweb.habar': true };
+var APPS = { 'com.tvweb.homebar': true, 'com.tvweb.habar': true, 'com.tvweb.settingsbar': true };
 // After the press: about when a page preloaded after a close is loading, and
 // past it. A press later than that would surprise.
 var RETRY_AT_MS = [700, 1500, 2500];
@@ -91,9 +91,17 @@ function schedule(app, p) {
   if (p.timer && p.timer.unref) p.timer.unref();
 }
 
+function clearOtherShown(app) {
+  Object.keys(shown).forEach(function (other) {
+    if (other !== app) delete shown[other];
+  });
+}
+
 // The key filter launched app for press number n. A later press takes its place.
 function pressed(app, n) {
   if (!valid(app, n)) return false;
+  // Opening another bar replaces whichever one was on screen: its exit is expected.
+  clearOtherShown(app);
   if (taken[app] === n) return true;
   var was = pending[app];
   if (was) clearTimeout(was.timer);
@@ -105,6 +113,7 @@ function pressed(app, n) {
 // app's page took press number n, with its window up.
 function seen(app, n) {
   if (!valid(app, n)) return false;
+  clearOtherShown(app);
   taken[app] = n;
   if (closedOn[app] !== n) shown[app] = { press: n, at: monotonicMs(), under: foregroundFn() };
   var p = own(pending, app) ? pending[app] : null;
@@ -143,11 +152,16 @@ function waiting(app) {
   return own(pending, app) ? pending[app].press : null;
 }
 
+function anyShown() {
+  return Object.keys(shown).length > 0;
+}
+
 module.exports = {
   init: init,
   pressed: pressed,
   seen: seen,
   closed: closed,
   exited: exited,
-  waiting: waiting
+  waiting: waiting,
+  anyShown: anyShown
 };

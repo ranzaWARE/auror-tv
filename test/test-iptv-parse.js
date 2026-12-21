@@ -1,5 +1,5 @@
 /**
- * test/test-iptv-parse.js - Internet TV's readers: M3U, Xtream's JSON, XMLTV,
+ * test/test-iptv-parse.js - IPTV's readers: M3U, Xtream's JSON, XMLTV,
  * guide matching, and how a channel keeps its key from one refresh to the next
  */
 
@@ -55,6 +55,19 @@ var M3U = '﻿#EXTM3U url-tvg="http://g.example/a.xml,http://g.example/b.xml.gz"
 });
 console.log('  ✓ M3U: a BOM, CRLF, quoted commas, #EXTGRP, headers, DRM, films and series, in chunks of any size');
 
+var radio = readM3u('#EXTM3U\n' +
+  '#EXTINF:-1 radio="true",Kodi Radio\nhttp://r.example/1.mp3\n' +
+  '#EXTINF:-1 tvg-type="radio",Typed Radio\nhttp://r.example/2.aac\n' +
+  '#EXTINF:-1 radio="false",Not Radio\nhttp://r.example/3.m3u8\n' +
+  '#EXTINF:-1 group-title="Radio",Named Only\nhttp://r.example/4.m3u8\n' +
+  '#EXTINF:-1 tvg-id="BBCRadio1.uk" group-title="UK",BBC Radio 1\nhttp://r.example/5.m3u8\n' +
+  '#EXTINF:-1 tvg-id="BBCRadioAsianNetwork.uk" group-title="UK",BBC Asian Network\nhttp://r.example/6.m3u8\n' +
+  '#EXTINF:-1 group-title="UK",Classic FM\nhttp://r.example/7.mp3\n' +
+  '#EXTINF:-1 group-title="Music",Radio Italia TV\nhttp://r.example/8.m3u8\n' +
+  '#EXTINF:-1 group-title="UK",BBC One\nhttp://r.example/9.m3u8\n').entries;
+assert.deepEqual(radio.map(function (e) { return e.radio; }), [true, true, false, true, true, true, true, false, false]);
+console.log('  ✓ M3U: explicit tags, Radio groups, radio names/tvg-ids and audio extensions mark radio; radio="false" and Radio TV channels stay TV');
+
 var bare = readM3u('#EXTINF:-1,One\nhttp://x.example/1\n');
 assert.equal(bare.entries.length, 1);
 assert.equal(bare.reader.seenHeader, false);
@@ -96,6 +109,18 @@ assert.equal(parse.xtreamExtension(acct.formats), 'm3u8');
 assert.equal(parse.xtreamExtension(['ts']), 'ts');
 console.log('  ✓ an Xtream login is checked by auth and status, whatever the HTTP status said');
 
+assert.equal(parse.xtreamUtcOffset({ timestamp_now: 1795000000, time_now: '2026-11-18 12:06:40' }), 60);
+assert.equal(parse.xtreamUtcOffset({ timestamp_now: 1795000000, time_now: '2026-11-18 06:36:41' }), -270, 'to the quarter hour, seconds apart');
+assert.strictEqual(parse.xtreamUtcOffset({ timestamp_now: 1795000000 }), null);
+assert.strictEqual(parse.xtreamUtcOffset(null), null);
+assert.equal(parse.xtreamAccount({ user_info: { auth: 1, status: 'Active' }, server_info: { timestamp_now: '1795000000', time_now: '2026-11-18 11:06:40' } }).utcOffset, 0);
+// 23:30 UTC is half past midnight the next day on a panel an hour ahead.
+assert.equal(parse.xtreamArchiveUrl('http://p.test:8080/', 'u s', 'p/w', '101', Date.UTC(2026, 10, 18, 23, 30), 44.5, 60, 'm3u8'),
+  'http://p.test:8080/timeshift/u%20s/p%2Fw/45/2026-11-19:00-30/101.m3u8');
+assert.equal(parse.xtreamArchiveUrl('http://p.test', 'u', 'p', '7', Date.UTC(2026, 0, 2, 3, 4), 60, null, 'ts'),
+  'http://p.test/timeshift/u/p/60/2026-01-02:03-04/7.ts');
+console.log('  ✓ an archive address names its start in the panel\'s own time, from its clock');
+
 assert.equal(parse.maybeBase64('TGl2ZTogTGVlZHMgdiBGdWxoYW0='), 'Live: Leeds v Fulham');
 assert.equal(parse.maybeBase64('News'), 'News');
 assert.equal(parse.maybeBase64('Sport'), 'Sport');
@@ -105,8 +130,8 @@ console.log('  ✓ short EPG text is decoded only when it is base64 of real UTF-
 // ---------------------------------------------------------------- XMLTV
 
 var XML = '<?xml version="1.0"?>\n<!DOCTYPE tv SYSTEM "xmltv.dtd" [<!ENTITY boom "x">]>\n<tv>' +
-  '<channel id="hs1.uk"><display-name>Harbour Sport 1</display-name></channel>' +
-  '<channel id="other"><display-name lang="en">World &amp; Today</display-name></channel>' +
+  '<channel id="hs1.uk"><display-name>Harbour Sport 1</display-name><icon src="https://img.test/a?x=1&amp;y=2"/></channel>' +
+  '<channel id="other"><display-name lang="en">World &amp; Today</display-name><icon src="http://user:pass@img.test/a"/></channel>' +
   '<programme start="20261031150000 +0000" stop="20261031170000 +0000" channel="hs1.uk">' +
   '<title lang="de">Fussball</title><title lang="en">Leeds v Fulham &#8211; Live</title><desc>&boom; &lt;b&gt;</desc></programme>' +
   '<programme start="202610311700 +0100" channel="hs1.uk"><title><![CDATA[Final <Score>]]></title></programme>' +
@@ -116,6 +141,8 @@ var XML = '<?xml version="1.0"?>\n<!DOCTYPE tv SYSTEM "xmltv.dtd" [<!ENTITY boom
   var chans = [], progs = [];
   feed(new parse.XmltvReader(function (c) { chans.push(c); }, function (p) { progs.push(p); }), XML, size);
   assert.equal(chans.length, 2, 'chunks of ' + size);
+  assert.equal(chans[0].icon, 'https://img.test/a?x=1&y=2');
+  assert.strictEqual(chans[1].icon, undefined);
   assert.deepEqual(chans[1].names, ['World & Today']);
   assert.equal(progs.length, 3, 'chunks of ' + size);
   assert.equal(progs[0].title, 'Leeds v Fulham – Live');
@@ -148,6 +175,30 @@ assert.deepEqual(parse.matchGuide([
 ], guide), { a: 'hs1.uk', b: 'wt.uk' });
 console.log('  ✓ a guide id is matched exactly, or loosely only where one guide channel matches');
 
+// epgshare01's UK guide lists Channel.5.uk with no programmes and Channel.5.HD.uk with them.
+var twins = { ids: { 'S4C.uk': true },
+  byNorm: { channel5uk: ['Channel.5.uk', 'Channel.5.HD.uk'], s4cuk: ['S4C.uk', 'S4C.HD.uk'], news: ['news.a', 'news.b'] } };
+var twinWanted = [
+  { key: 'a', epgId: 'Channel5.uk', name: 'Channel 5' },
+  { key: 'b', epgId: 'S4C.uk', name: 'S4C' },
+  { key: 'c', epgId: '', name: 'News' }
+];
+assert.deepEqual(parse.guideVariants(twinWanted, twins, parse.matchGuide(twinWanted, twins)),
+  { a: ['Channel.5.uk', 'Channel.5.HD.uk'], b: ['S4C.HD.uk'] });
+console.log('  ✓ a channel\'s other entries in a guide are the same ID apart from HD, never two channels that share a name');
+
+var variants = { ids: {}, names: {}, aliases: {}, byNorm: {} };
+variants.aliases[parse.guideAlias('Channel 5 HD')] = ['hd'];
+variants.aliases[parse.guideAlias('Channel 5+1')] = ['later'];
+variants.aliases[parse.guideAlias('U and W')] = ['west', 'east'];
+assert.deepEqual(parse.matchGuide([
+  { key: 'a', name: '5 HD' }, { key: 'b', name: '5 +1' }, { key: 'c', name: 'U&W' }, { key: 'd', name: '5' }
+], variants), { a: 'hd', b: 'later' });
+assert.equal(parse.guideAlias('U&DaveJaVu'), parse.guideAlias('U and Dave ja vu'));
+assert.notEqual(parse.guideAlias('5Drama'), parse.guideAlias('Channel 5'));
+variants.names['5hd'] = ['exact'];
+assert.deepEqual(parse.matchGuide([{ key: 'a', name: '5 HD' }], variants), { a: 'exact' });
+
 // ---------------------------------------------------------------- identity
 
 function fresh(url, name) {
@@ -176,5 +227,108 @@ assert.equal(parse.safeDerivedUrl('https://l.example/a.png'), true);
 assert.equal(parse.safeDerivedUrl('http://user:pw@l.example/a.png'), false);
 assert.equal(parse.safeDerivedUrl('file:///etc/passwd'), false);
 console.log('  ✓ initials, logo types by their bytes, and derived links without credentials');
+
+// Event channels: the start and the title out of a channel's name.
+(function () {
+  var now = new Date(2026, 10, 30, 22, 40).getTime();
+  function at(y, mo, d, h, mi) { return new Date(y, mo, d, h, mi).getTime(); }
+  var e = parse.eventOf('18:00 Viaplay NHL-måndag: Nashville - Ottawa | NHL 11/30 [Viaplay SE]', now);
+  assert.equal(e.start, at(2026, 10, 30, 18, 0));
+  assert.equal(e.title, 'Viaplay NHL-måndag: Nashville - Ottawa · NHL');
+  e = parse.eventOf('01:30 Houston Rockets - Los Angeles Lakers basket FHD 12/1 [HBO Max SE]', now);
+  assert.equal(e.start, at(2026, 11, 1, 1, 30));
+  assert.equal(e.title, 'Houston Rockets - Los Angeles Lakers basket');
+  e = parse.eventOf('Mosconi Cup @ Nov 30 7:00 PM :Viaplay SE 07', now);
+  assert.deepEqual(e, { title: 'Mosconi Cup', start: at(2026, 10, 30, 19, 0) });
+  e = parse.eventOf('Viaplay SE Event 10 Nordic:Sverige vs Brasilien @ Dec 1 8:00 PM', now);
+  assert.deepEqual(e, { title: 'Sverige vs Brasilien', start: at(2026, 11, 1, 20, 0) });
+  e = parse.eventOf('Snooker: Barry Hawkins vs Tom Ford @ Nov 30 20:00 PM :MAX NO 03', now);
+  assert.deepEqual(e, { title: 'Snooker: Barry Hawkins vs Tom Ford', start: at(2026, 10, 30, 20, 0) });
+  e = parse.eventOf('Basketball: Los Angeles Lakers @ Houston Rockets @ Dec 1 01:30 AM :MAX NO 06', now);
+  assert.deepEqual(e, { title: 'Basketball: Los Angeles Lakers @ Houston Rockets', start: at(2026, 11, 1, 1, 30) });
+  e = parse.eventOf('Olympics: Alpine Skiing @ Feb 7 11:20 AM :MAX NO 04', now);
+  assert.equal(e.start, at(2027, 1, 7, 11, 20), 'no year: the date nearest now');
+  e = parse.eventOf('LIVE | CAGLIARI - MILAN | Mon 30 Nov 20:35 CET (SE) | 8K EXCLUSIVE | SE: PLAY+ PPV 9', now);
+  assert.deepEqual(e, { title: 'CAGLIARI - MILAN', start: Date.UTC(2026, 10, 30, 19, 35) });
+  e = parse.eventOf('ENDED | KORIPALLON EM-KARSINTA | Mon 30 Nov 18:20 EET (FI) | 8K EXCLUSIVE | FI: PLAY+ PPV 2', now);
+  assert.equal(e.start, Date.UTC(2026, 10, 30, 16, 20), 'a named zone is kept to');
+  e = parse.eventOf('SE: PRIME PPV 7 - COMMANDERS VS. DOLPHINS | Sun 16 Nov 14:57 | 8K EXCLUSIVE', now);
+  assert.deepEqual(e, { title: 'COMMANDERS VS. DOLPHINS', start: at(2026, 10, 16, 14, 57) });
+  e = parse.eventOf('Bundesliga 01ⓧ: Bayern Munich vs. SC Paderborn 07 | Friday, 04 December 2026 19:30', now);
+  assert.deepEqual(e, { title: 'Bayern Munich vs. SC Paderborn 07', start: at(2026, 11, 4, 19, 30) });
+  ['- NO EVENT STREAMING - | 8K EXCLUSIVE | SE: MAX PPV 3', 'DK: NORLYSPLAY PPV 1 - NO EVENT STREAMING - 8K EXCLUSIVE', ':MAX NO 07',
+    '-= Reload your playlist =-', 'MAX Extra 1 FHD SE', 'Allsvenskan AIK HD SE', 'TV4 | Sverige', 'Sky Sport Bundesliga 1 HD DE',
+    'Mon 30 Nov 20:35 CET | SE: PPV 1', '25:00 Nobody 11/30', ''].forEach(function (n) {
+    assert.strictEqual(parse.eventOf(n, now), null, n);
+  });
+})();
+console.log('  ✓ event channels: a start and a title from each shape of name, and none from an ordinary channel');
+
+// The zone a name gives none of is the owner's, in minutes east of UTC; North America's follow its summer time.
+(function () {
+  var now = Date.UTC(2026, 10, 30, 21, 40);
+  assert.equal(parse.eventOf('18:00 Nashville - Ottawa | NHL 11/30 [Viaplay SE]', now, 60).start, Date.UTC(2026, 10, 30, 17, 0));
+  assert.equal(parse.eventOf('Mosconi Cup @ Nov 30 7:00 PM :Viaplay SE 07', now, -300).start, Date.UTC(2026, 11, 1, 0, 0));
+  assert.equal(parse.eventOf('SE: PRIME PPV 7 - EAST VS. WEST | Sun 29 Nov 14:57 | 8K', now, 0).start, Date.UTC(2026, 10, 29, 14, 57));
+  assert.equal(parse.eventOf('LIVE | CAGLIARI - MILAN | Mon 30 Nov 20:35 CET (SE) | SE: PPV 9', now, -300).start, Date.UTC(2026, 10, 30, 19, 35),
+    'a zone in the name comes first');
+  assert.equal(parse.eventOf('NEXT | JETS - BILLS | Mon 30 Nov 20:15 ET | US: PPV 2', now, 60).start, Date.UTC(2026, 11, 1, 1, 15));
+  assert.equal(parse.eventOf('NEXT | DODGERS - GIANTS | Sat 04 Jul 2026 19:10 PT | US: PPV 3', now, 60).start, Date.UTC(2026, 6, 5, 2, 10), 'summer time');
+  assert.equal(parse.eventOf('NEXT | SUNDAY NIGHT | Sun 08 Mar 2026 20:20 EST | US: PPV 4', now).start, Date.UTC(2026, 2, 9, 1, 20));
+  assert.equal(parse.eventOf('Jets vs Bills @ Nov 30 8:15 PM ET :US 04', now, 60).start, Date.UTC(2026, 11, 1, 1, 15));
+  // Summer time starts on March's second Sunday and ends on November's first.
+  assert.equal(parse.eventOf('NEXT | A - B | Sat 07 Mar 2026 12:00 ET | X: PPV 1', now).start, Date.UTC(2026, 2, 7, 17, 0));
+  assert.equal(parse.eventOf('NEXT | A - B | Sun 08 Mar 2026 12:00 ET | X: PPV 1', now).start, Date.UTC(2026, 2, 8, 16, 0));
+  assert.equal(parse.eventOf('NEXT | A - B | Sat 31 Oct 2026 12:00 ET | X: PPV 1', now).start, Date.UTC(2026, 9, 31, 16, 0));
+  assert.equal(parse.eventOf('NEXT | A - B | Sun 01 Nov 2026 12:00 ET | X: PPV 1', now).start, Date.UTC(2026, 10, 1, 17, 0));
+})();
+console.log('  ✓ event channels: the owner\'s zone for a name with none, the name\'s own first, North America\'s with its summer time');
+
+// Ordinary channels whose names hold a time, a date or a number are no events.
+(function () {
+  var now = new Date(2026, 10, 30, 22, 40).getTime();
+  ['BBC One 18:00', 'Sky Sports 24/7', 'Rewind 1990s', 'News 24/7 HD | UK', '24/7 Friends', '24/7: The Simpsons 1/2', 'Channel 4 +1',
+    'ESPN 2 | US', 'TV 2 | 12/24', 'UK | Sky Sports Main Event 4K', 'US: NFL RedZone | Sundays 13:00 ET', 'Radio 10/10', 'Kanal 5 (20:00-06:00)',
+    'DE | Sky Bundesliga 1 | Sa 15:30', '13th Street 1/2', 'Cinema 3 | 4K | 60fps', '3sat 20:15', 'Discovery @ Night', 'M6 | FR | 21:10 Film',
+    'NBA TV | Mon-Fri 19:00', 'Eurosport 1 | 30 Rock', 'Sport 1 | Live 30 Nov', 'HBO 2 (East) 5/1', '12:00 News'].forEach(function (n) {
+    assert.strictEqual(parse.eventOf(n, now), null, n);
+  });
+})();
+console.log('  ✓ event channels: none from a channel whose name merely holds a time, a date or a number');
+
+
+(function () {
+  var want = { 'UK| Harbour One FHD': 'fhd', 'Harbour One Full HD': 'fhd', 'Harbour 1080p': 'fhd', 'Harbour \u1da0\u1d34\u1d30': 'fhd', 'Harbour FHD HEVC': 'fhd',
+    'Harbour One HD': 'hd', 'Harbour \u1d34\u1d30 \u02b0\u1d49\u1d5b\u1d9c': 'hd', 'Harbour HD+': 'hd', 'Harbour 720p': 'hd',
+    '4K| Harbour': 'uhd', 'Harbour \u1d41\u1d34\u1d30': 'uhd', 'Harbour HD/4K': 'uhd', 'Harbour SD': 'sd', 'Harbour LQ': 'sd',
+    'Harbour One': '', 'HDHarbour': '', 'Harbour 24': '', '': '' };
+  Object.keys(want).forEach(function (n) { assert.strictEqual(parse.quality(n), want[n], JSON.stringify(n)); });
+  var marks = { 'VIP| Harbour \u1d3f\u1d2c\u1d42': ['raw'], 'Harbour RAW': ['raw'], 'Harbour FHD RAW': ['fhd', 'raw'], 'Harbour 4K HDR HEVC': ['uhd', 'hevc', 'hdr'],
+    'Harbour \u1d34\u1d30 \u02b0\u1d49\u1d5b\u1d9c': ['hd', 'hevc'], 'Harbour H.265': ['hevc'], 'Harbour RAW HD': ['hd', 'raw'], 'WWE Raw Talkers': [], 'Crawl': [], 'Harbour': [] };
+  Object.keys(marks).forEach(function (n) { assert.deepEqual(parse.marks(n), marks[n], JSON.stringify(n)); });
+})();
+console.log('  ✓ the picture quality a name claims, small capitals too, the best of several');
+
+(function () {
+  var bare = { 'VIP: HARBOUR SPORT 1 \u2074\u1d4f & \u00b3\u2078\u2074\u2070\u1d3e': 'harbour sport 1', 'UK: Harbour Sport 1 HEVC HD': 'harbour sport 1',
+    'Harbour One HD/4K': 'harbour one', '18:00 Quay - Harbour': '18:00 quay - harbour', 'IRL: Málaga TV \u25c9': 'malaga tv' };
+  Object.keys(bare).forEach(function (n) { assert.strictEqual(parse.bareName(n), bare[n], JSON.stringify(n)); });
+  assert.strictEqual(parse.regionOf('UK| SPORT \u1d34\u1d30'), 'UK');
+  assert.strictEqual(parse.regionOf('uk | News'), 'UK');
+  assert.strictEqual(parse.regionOf('Documentaries'), '');
+  assert.strictEqual(parse.wordMark('4k'), 'uhd');
+  assert.strictEqual(parse.wordMark('constructor'), '');
+})();
+console.log('  ✓ a name without its prefix and marks, a group\'s country, and the words that ask for a quality');
+
+(function () {
+  var want = { 'MP3': 'mp3', 'AAC': 'aac', 'AAC+': 'aac', 'OGG': 'ogg', 'FLAC': 'flac', 'AAC,H.264': 'aac', 'mp3': 'mp3', 'UNKNOWN': '', 'H.264': '', '': '' };
+  Object.keys(want).forEach(function (c) { assert.strictEqual(parse.codec(c), want[c], JSON.stringify(c)); });
+  assert.strictEqual(parse.codec(undefined), '');
+  assert.deepEqual(parse.soundMarks('mp3', 128), ['mp3']);
+  assert.deepEqual(parse.soundMarks('aac', 192), ['aac', 'hq']);
+  assert.deepEqual(parse.soundMarks('', 0), []);
+})();
+console.log('  ✓ a radio station\'s sound format from its codec, and the marks to filter by');
 
 console.log('ALL test-iptv-parse.js assertions passed!\n');

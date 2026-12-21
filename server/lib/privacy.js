@@ -3,7 +3,8 @@ var say = require('./say');
 var msg = say.msg;
 var list = say.list;
 var fs = require('fs');
-var readTrimmed = require('./util').readTrimmed;
+var util = require('./util');
+var readTrimmed = util.readTrimmed;
 var execFile = require('child_process').execFile;
 var execFn = execFile;
 
@@ -393,8 +394,13 @@ var CONSENT_BY_DOCUMENT = {
 // adoverlay-service, which places ads over live TV, reads shoppingOnAllowed
 // with customadsAllowed and acrOnAllowed. A C9 (webOS 4.10.2) has no such
 // service, and there acr2 reads acrOnAllowed (#629).
+// additional3Allowed: only sam names it, among additional1 to 5, to hold back
+// an app whose requiredEULA is additional3; no app on a C6 (webOS 11.2.0) asks
+// for it. Where a firmware ties it to an agreement of its own,
+// CONSENT_BY_DOCUMENT names it first.
 var CONSENT_READ_BY = {
-  shoppingOnAllowed: msg('srv.consent.shoppingOn.detail', 'Read by the service that places ads and offers over live TV, alongside personalised advertising')
+  shoppingOnAllowed: msg('srv.consent.shoppingOn.detail', 'Read by the service that places ads and offers over live TV, alongside personalised advertising'),
+  additional3Allowed: msg('srv.consent.additional3.detail', 'Read only by LG\'s app launcher, which holds back an app that asks for it while it is off. No app was found to ask for it.')
 };
 
 function consentByDocument(key) {
@@ -1275,9 +1281,22 @@ function setUpdateCheck(enabled, cb) {
   });
 }
 
-// At start: blocking on, LG's update check off too, as an older Homebrew Channel left it.
+/*
+ * At start: blocking on, LG's update check off too, as an older Homebrew
+ * Channel left it, and LG's cached update details gone. Cached before the
+ * block, they kept LG's update message coming up at every start on a
+ * 55NANO796PC (webOS 5), its update check already off (#1363); the Homebrew
+ * Channel 0.8.0 discards them at each boot too. Gone, the next start has no
+ * update to tell of, and the block keeps LG from finding a new one.
+ */
 function checkUpdateSetting() {
-  if (!luna || !tvUpdatesBlocked()) return;
+  if (!tvUpdatesBlocked()) return;
+  var dropped = 0;
+  SW_UPDATE_CACHE.forEach(function (f) {
+    try { fs.unlinkSync(f); dropped++; } catch (e) { /* not there */ }
+  });
+  if (dropped) console.log('privacy: TV updates are blocked; LG\'s cached update details discarded');
+  if (!luna) return;
   luna('com.webos.settingsservice/getSystemSettings', { category: 'support', keys: ['softwareUpdateEnable'] }, function (r) {
     var v = r && r.settings && r.settings.softwareUpdateEnable;
     if (v === true || v === 'true') {
@@ -1363,11 +1382,17 @@ function loadConsentGroups() {
   return consentGroups;
 }
 
+/*
+ * cb(docs, absent): absent is true only where the settings service answers
+ * that it has no such key, as webOS 2's does; a read that failed otherwise
+ * (a timeout, a refusal) is not taken for a TV without agreement documents.
+ */
 function readConsentDocs(cb) {
-  if (!luna) return cb(null);
+  if (!luna) return cb(null, false);
   luna('com.webos.settingsservice/getSystemSettings', { keys: ['eulaInfoNetwork'] }, function (r) {
     var eln = r && r.settings && r.settings.eulaInfoNetwork;
-    cb(eln && Array.isArray(eln.eulaList) ? eln : null);
+    if (eln && Array.isArray(eln.eulaList)) return cb(eln, false);
+    cb(null, !!(r && r.returnValue === false && /no matched result/i.test(String(r.errorText || ''))));
   });
 }
 
@@ -1382,6 +1407,17 @@ function acceptedSet(eln) {
 function docsSatisfied(need, accepted) {
   for (var i = 0; i < need.length; i++) if (!accepted[need[i]]) return false;
   return need.length > 0;
+}
+
+/**
+ * The plan for a TV with consent flags but no agreement documents (webOS 2):
+ * the one flag changes and the rest are written back as they were.
+ */
+function planFlagOnly(key, on, flags) {
+  var nextFlags = {}, k;
+  for (k in flags) if (flags.hasOwnProperty(k)) nextFlags[k] = flags[k];
+  nextFlags[key] = on;
+  return { flags: nextFlags, changed: flags[key] === on ? [] : [key] };
 }
 
 function planConsent(key, on, flags, eln) {
@@ -1860,15 +1896,24 @@ function setConsent(ckey, cOn, cb) {
     if (!cur || typeof cur !== 'object') return cb({ ok: false, error: msg('srv.consent.readFailed', 'could not read the consent flags') });
     if (!cur.hasOwnProperty(ckey)) return cb({ ok: false, error: 'no such consent flag: ' + ckey });
 
-    readConsentDocs(function (eln) {
-      if (!eln) return cb({ ok: false, error: msg('srv.consent.docsFailed', 'could not read the agreement documents') });
-      var plan = planConsent(ckey, cOn, cur, eln);
+    readConsentDocs(function (eln, absent) {
+      var plan, settings;
+      if (!eln && !absent) return cb({ ok: false, error: msg('srv.consent.docsFailed', 'could not read the agreement documents') });
+      if (eln) {
+        plan = planConsent(ckey, cOn, cur, eln);
+        settings = { eulaInfoNetwork: plan.docs, eulaStatus: plan.flags };
+      } else {
+        // webOS 2 keeps the flags but no eulaInfoNetwork: the flag is written alone,
+        // which its settings service accepts and keeps.
+        plan = planFlagOnly(ckey, cOn, cur);
+        settings = { eulaStatus: plan.flags };
+      }
       if (!plan.changed.length) {
         clearCache();
         return cb({ ok: true, key: ckey, enabled: cOn, changed: false });
       }
       luna('com.webos.settingsservice/setSystemSettings',
-           { settings: { eulaInfoNetwork: plan.docs, eulaStatus: plan.flags } }, function (w) {
+           { settings: settings }, function (w) {
         clearCache();
         if (!(w && w.returnValue)) {
           console.log('consent: ' + ckey + ' -> ' + cOn + ' (refused)');
@@ -1877,6 +1922,9 @@ function setConsent(ckey, cOn, cb) {
         luna('com.webos.settingsservice/getSystemSettings', { keys: ['eulaStatus'] }, function (v) {
           var now = v && v.settings && v.settings.eulaStatus;
           var applied = !!(now && now[ckey] === cOn);
+          // Only the flag switched here: one LG switched off with it, such as chpAllowed,
+          // which the Privacy tab cannot switch on again, is left to LG's own menu.
+          if (applied) rememberHeld('consent', ckey, !cOn);
           console.log('consent: ' + ckey + ' ' + cur[ckey] + ' -> ' + cOn +
                       (plan.changed.length > 1 ? ' (with ' + (plan.changed.length - 1) + ' sharing the agreement)' : '') +
                       (applied ? '' : ' (accepted but not applied)'));
@@ -1889,8 +1937,61 @@ function setConsent(ckey, cOn, cb) {
   });
 }
 
+/*
+ * What was switched off here is switched off again when the TV has turned it
+ * back on, as LG's settings held off are (lgsettings.js): the consent flags,
+ * and Live Plus. A flag switched on here is dropped from the record.
+ */
+var HELD_FILE = '/var/lib/tvweb/privacy-held.json';
+
+function readHeld() {
+  var h = util.readJson(HELD_FILE, null);
+  return h && typeof h === 'object' && !Array.isArray(h) ? h : {};
+}
+
+// kind: 'consent' (name: the flag) or 'livePlus' (name ignored).
+function rememberHeld(kind, name, off) {
+  var held = readHeld();
+  var id = kind === 'livePlus' ? 'livePlus' : 'consent:' + name;
+  if (off) held[id] = true; else delete held[id];
+  try { util.writeJsonAtomic(HELD_FILE, held); } catch (e) {
+    console.log('privacy: could not record ' + id + ': ' + e.message);
+  }
+}
+
+function reapplyHeld(cb) {
+  cb = cb || function () {};
+  var ids = Object.keys(readHeld());
+  if (!ids.length || !luna) return cb();
+  (function next(i) {
+    if (i >= ids.length) return cb();
+    var id = ids[i];
+    if (id === 'livePlus') {
+      return luna('com.webos.settingsservice/getSystemSettings', { category: 'option', keys: ['livePlus'] }, function (r) {
+        var v = r && r.settings && r.settings.livePlus;
+        if (v === undefined || v === null || String(v).toLowerCase() !== 'on') return next(i + 1);
+        luna('com.webos.settingsservice/setSystemSettings', { category: 'option', settings: { livePlus: 'off' } }, function (w) {
+          clearCache();
+          console.log('privacy: livePlus ' + (w && w.returnValue ? 'put back off' : 'could not be put back off'));
+          next(i + 1);
+        });
+      });
+    }
+    var key = id.slice('consent:'.length);
+    luna('com.webos.settingsservice/getSystemSettings', { keys: ['eulaStatus'] }, function (r) {
+      var cur = r && r.settings && r.settings.eulaStatus;
+      if (!cur || cur[key] !== true) return next(i + 1);
+      setConsent(key, false, function (c) {
+        console.log('privacy: ' + key + (c && c.ok ? ' put back off' : ' could not be put back off'));
+        next(i + 1);
+      });
+    });
+  })(0);
+}
+
 function init(opts) {
   opts = opts || {};
+  if (opts.stateDir) HELD_FILE = require('path').join(opts.stateDir, 'privacy-held.json');
   if (opts.lgSettings) lgSettingsModule = opts.lgSettings;
   if (opts.services) servicesModule = opts.services;
   if (opts.appHosts !== undefined) appHostsModule = opts.appHosts;
@@ -1945,6 +2046,8 @@ module.exports = {
   _setPs: function (fn) { psArgs = fn; },
   simpleSummary: simpleSummary,
   setConsent: setConsent,
+  rememberHeld: rememberHeld,
+  reapplyHeld: reapplyHeld,
   acrConsentKeys: acrConsentKeys,
   _setAcrBinary: function (file) { ACR_BINARY = file; acrConsentFound = null; },
   readConsentFlags: readConsentFlags,

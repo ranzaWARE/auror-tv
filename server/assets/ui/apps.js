@@ -9,6 +9,82 @@ let appsData = null;
 const tilePending = {};
 let appsLoading = false;
 let appsAgain = false;
+let appsSubView = 'installed';
+
+function setAppsSubView(view) {
+  const valid = ['installed', 'catalog', 'addons', 'background', 'network'];
+  appsSubView = valid.includes(view) ? view : 'installed';
+  if (appsSubView === 'network' && q('apps-sub-net') && q('apps-sub-net').hidden) appsSubView = 'installed';
+  const pane = q('appspane');
+  if (pane && typeof pane.setAttribute === 'function') pane.setAttribute('data-apps-view', appsSubView);
+  const nav = q('apps-subnav');
+  if (nav && typeof nav.querySelectorAll === 'function') {
+    const btns = nav.querySelectorAll('button[data-apps-view]');
+    for (let i = 0; i < btns.length; i++) {
+      const on = btns[i].getAttribute('data-apps-view') === appsSubView;
+      btns[i].classList.toggle('on', on);
+    }
+    if (typeof syncSubtabs === 'function') syncSubtabs(nav);
+  }
+  if (appsSubView === 'background' && typeof activeTab !== 'undefined' && activeTab === 'apps') loadApps();
+  if (appsSubView === 'addons' && typeof loadAddonsView === 'function') loadAddonsView();
+}
+
+function updateAppsOverview() {
+  const d = appsData;
+  const cat = typeof catalogData !== 'undefined' ? catalogData : null;
+  if (d) {
+    const inst = d.installed || [];
+    const pages = d.savedPages || [];
+    const totalBytes = inst.reduce((s, a) => s + (a.size || 0), 0);
+    q('apps-kpi-installed-n').textContent = String(inst.length);
+    q('apps-kpi-installed-sub').textContent = [
+      totalBytes && typeof fmtSize === 'function' ? fmtSize(totalBytes) : '',
+      pages.length ? (pages.length === 1 ? t('apps.pages.one', '1 page') : t('apps.pages.count', '{n} pages', { n: pages.length })) : ''
+    ].filter(Boolean).join(' · ') || t('apps.pages.none', 'None yet');
+
+    const running = d.running || [];
+    const totalMb = running.reduce((s, a) => s + (a.mb || 0), 0);
+    const svcs = d.services || [];
+    const disabledSvcs = svcs.filter(s => s.disabled).length;
+    q('apps-kpi-bg-n').textContent = running.length && totalMb ? totalMb + ' MB' : String(running.length);
+    q('apps-kpi-bg-sub').textContent = running.length
+      ? (running.length === 1 ? t('apps.count.one', '1 app') : t('apps.count', '{n} apps', { n: running.length }))
+      : (svcs.length
+        ? (disabledSvcs > 0
+          ? t('apps.services.disabledOf', '{disabled} disabled of {n}', { disabled: disabledSvcs, n: svcs.length })
+          : (svcs.length === 1 ? t('apps.services.one', '1 service') : t('apps.services.count', '{n} services', { n: svcs.length })))
+        : t('apps.running.none', 'None running'));
+
+    const hasDns = Array.isArray(d.appDns);
+    const customDns = hasDns ? d.appDns.filter(a => a.servers.length > 0 || !!a.doh).length : 0;
+    q('apps-kpi-net-n').textContent = hasDns ? String(customDns) : '\u2014';
+    q('apps-kpi-net-sub').textContent = !hasDns ? '' : !customDns ? t('apps.dns.noneSet', 'None set')
+      : customDns === 1 ? t('apps.dns.setOne', '1 app with its own') : t('apps.dns.set', '{n} apps with their own', { n: customDns });
+  }
+  const catCard = q('apps-kpi-catalog');
+  const updPill = q('apps-sub-updates');
+  if (cat && cat.ok) {
+    const allCat = (cat.apps || []).concat(cat.others || []);
+    const updates = allCat.filter(a => a.state === 'update').length;
+    q('apps-kpi-catalog-n').textContent = String((cat.apps || []).length);
+    q('apps-kpi-catalog-sub').textContent = updates > 0
+      ? (updates === 1 ? t('apps.updates.one', '1 update') : t('apps.updates.count', '{n} updates', { n: updates }))
+      : ((cat.repos || []).length
+        ? ((cat.repos || []).length === 1 ? t('apps.catalogs.one', '1 catalog') : t('apps.catalogs.count', '{n} catalogs', { n: (cat.repos || []).length }))
+        : 'Homebrew Channel');
+    if (catCard && catCard.classList) catCard.classList.toggle('has-updates', updates > 0);
+    if (updPill) {
+      updPill.textContent = updates > 0 ? String(updates) : '';
+      updPill.hidden = updates === 0;
+    }
+  } else if (cat && cat.error) {
+    q('apps-kpi-catalog-n').textContent = '\u2014';
+    q('apps-kpi-catalog-sub').textContent = t('common.unavailable', 'Unavailable');
+    if (catCard && catCard.classList) catCard.classList.remove('has-updates');
+    if (updPill) updPill.hidden = true;
+  }
+}
 
 async function loadApps() {
   if (appsLoading) { appsAgain = true; return; }
@@ -34,12 +110,36 @@ function pageHost(url) {
   try { return new URL(url).host.replace(/^www\./, ''); } catch (e) { return url || ''; }
 }
 
+// Offered once a second browser that opens saved pages, Chromium, is installed.
+function renderPageBrowser(d) {
+  const browsers = d.pageBrowsers || [];
+  const wrap = q('apps-page-browser-wrap'), sel = q('apps-page-browser');
+  wrap.hidden = browsers.length < 2;
+  if (wrap.hidden || document.activeElement === sel) return;
+  sel.innerHTML = browsers.map(b =>
+    `<option value="${esc(b.id)}"${b.id === d.pageBrowser ? ' selected' : ''}>${esc(b.title)}</option>`).join('');
+  sel.disabled = !d.writable;
+}
+
+async function setPageBrowser(sel) {
+  sel.disabled = true;
+  await sendCommand('setPageBrowser', sel.value);
+  sel.disabled = false;
+  loadApps();
+}
+
 function renderSavedPages(d) {
+  renderPageBrowser(d);
   const pages = d.savedPages || [];
   q('apps-pages-summary').textContent = !pages.length ? t('apps.pages.none', 'None yet')
     : pages.length === 1 ? t('apps.pages.one', '1 page') : t('apps.pages.count', '{n} pages', { n: pages.length });
   q('page-add').hidden = !d.writable;
-  q('apps-pages-list').innerHTML = pages.map(p => {
+  const pageList = q('apps-pages-list');
+  if (!pages.length) {
+    pageList.innerHTML = `<div class="sub" style="padding:14px 0">${esc(t('apps.pages.none', 'None yet'))}</div>`;
+    return;
+  }
+  pageList.innerHTML = pages.map(p => {
     const id = esc(p.launchPointId);
     const where = pageHost(p.address);
     return `<div class="prot-row" id="page-${id}">
@@ -137,50 +237,129 @@ async function savePage(lpId) {
   loadApps();
 }
 
+let pushedAppsBusy = false;
+let pushedAppsError = '';
+
+function renderPushedApps(d) {
+  const wrap = q('apps-pushed-wrap');
+  if (!wrap) return;
+  const pa = d && d.pushedApps;
+  wrap.hidden = !pa;
+  if (!pa) return;
+  const on = !!pa.enabled;
+  updateToggle('btn_apps_pushed', {
+    cls: (pushedAppsBusy ? 'busy ' : '') + (on ? 'good' : 'idle'),
+    label: on ? t('common.on', 'On') : t('common.off', 'Off'),
+    on: on,
+    disabled: !d.writable || pushedAppsBusy
+  });
+  const btn = q('btn_apps_pushed');
+  if (btn) btn.setAttribute('aria-pressed', String(on));
+  const note = q('apps-pushed-adblock-note');
+  if (note) {
+    note.hidden = !pa.adblockFull;
+    note.textContent = pa.adblockFull
+      ? t('apps.pushed.adblockFull', 'Already blocked at the network level while Everything ad blocking is on.')
+      : '';
+  }
+  const st = q('apps-pushed-status');
+  if (!st) return;
+  const removed = Array.isArray(pa.removed) ? pa.removed : [];
+  if (pushedAppsError) {
+    st.textContent = pushedAppsError;
+    st.hidden = false;
+  } else if (removed.length > 0) {
+    const names = removed.slice(0, 5).map(r => r.title || r.id).join(', ');
+    st.textContent = t('apps.pushed.removed', 'Removed: {names}', { names: names });
+    st.hidden = false;
+  } else {
+    st.textContent = '';
+    st.hidden = true;
+  }
+}
+
+async function togglePushedApps() {
+  if (!appsData || !appsData.pushedApps || pushedAppsBusy) return;
+  pushedAppsBusy = true;
+  pushedAppsError = '';
+  const want = !appsData.pushedApps.enabled;
+  renderPushedApps(appsData);
+  try {
+    const r = await fetch(api('/api/apps/pushed-apps'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: want })
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok || !j.status) throw new Error((j && j.error) || t('common.unknownError', 'unknown error'));
+    appsData.pushedApps = j.status;
+  } catch (e) {
+    pushedAppsError = e.message;
+  } finally {
+    pushedAppsBusy = false;
+    renderPushedApps(appsData);
+  }
+}
+
+function renderInstalledApps() {
+  const d = appsData;
+  const instList = q('apps-installed-list');
+  const instSummary = q('apps-installed-summary');
+  const installed = (d && d.installed) || [];
+  const searchWrap = q('apps-installed-search-wrap');
+  const searchEl = q('apps-installed-search');
+  if (searchWrap) searchWrap.hidden = installed.length <= 4 && !(searchEl && searchEl.value);
+  const term = searchEl ? String(searchEl.value || '').trim().toLowerCase() : '';
+  const shown = term
+    ? installed.filter(a => (a.title || '').toLowerCase().includes(term) || (a.id || '').toLowerCase().includes(term) || (a.vendor || '').toLowerCase().includes(term))
+    : installed;
+
+  const appCount = n => n === 1 ? t('apps.count.one', '1 app') : t('apps.count', '{n} apps', { n });
+  if (instSummary) instSummary.textContent = appCount(installed.length);
+  if (!instList) return;
+
+  if (installed.length === 0) {
+    if (instList.classList) instList.classList.remove('catalog-grid');
+    instList.innerHTML = `<div class="sub" style="padding:16px 0">${esc(t('apps.installed.none', 'No removable apps found on the TV.'))}</div>`;
+    return;
+  }
+  if (!shown.length) {
+    if (instList.classList) instList.classList.remove('catalog-grid');
+    instList.innerHTML = `<div class="sub" style="padding:16px 0">${esc(t('apps.install.noMatch', 'No apps match.'))}</div>`;
+    return;
+  }
+  if (instList.classList) instList.classList.add('catalog-grid');
+  instList.innerHTML = shown.map(app => {
+    const title = app.title || app.id;
+    const monogram = esc(String(title).trim().charAt(0).toUpperCase() || '?');
+    const iconUrl = api('/api/apps/icon?id=' + encodeURIComponent(app.id));
+    const meta = [app.version ? 'v' + app.version : '', app.vendor || ''].filter(Boolean).join(' · ') || t('apps.installed.app', 'Installed app');
+    const sizeBadge = (app.size && typeof fmtSize === 'function') ? fmtSize(app.size) : '';
+    return `<div class="catalog-card">
+      <div class="catalog-card-head">
+        <span class="catalog-card-ico-wrap"><span class="catalog-card-monogram" aria-hidden="true">${monogram}</span><img class="catalog-card-ico" src="${iconUrl}" width="46" height="46" loading="lazy" alt="" onerror="this.style.display='none'"></span>
+        <div class="catalog-card-main">
+          <div class="catalog-card-title">${esc(title)}</div>
+          <div class="catalog-card-meta">${esc(meta)}</div>
+        </div>
+        ${sizeBadge ? `<span class="app-badge apps-size-pill" title="${esc(t('apps.installed.storageTooltip', 'Storage footprint'))}">${esc(sizeBadge)}</span>` : ''}
+      </div>
+      ${rowErrorNote(app.id)}
+      <div class="prot-status">
+        <button type="button" class="pill good" onclick="sendCommand('launchApp','${jsq(app.id)}')" ${!d.writable || uninstalling[app.id] ? 'disabled' : ''}>${esc(t('apps.launch.button', 'Launch'))}</button>
+        <button type="button" class="pill ${uninstalling[app.id] ? 'busy' : 'bad'}" onclick="confirmUninstall('${jsq(app.id)}', '${jsq(title)}')" ${!d.writable || uninstalling[app.id] ? 'disabled' : ''}>${esc(uninstalling[app.id] ? t('apps.uninstall.working', 'Uninstalling\u2026') : t('apps.uninstall.button', 'Uninstall'))}</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
 /* Not renderApps: that one draws the launcher grid in the control tab, and a
    second declaration of the same name in this scope silently replaces it. */
 function renderAppsPanel() {
   if (!appsData) return;
   const d = appsData;
-
-  // Render Installed Apps
-  const instList = q('apps-installed-list');
-  const instSummary = q('apps-installed-summary');
-  const installed = d.installed || [];
-
-  const appCount = n => n === 1 ? t('apps.count.one', '1 app') : t('apps.count', '{n} apps', { n });
-  if (instSummary) instSummary.textContent = appCount(installed.length);
-
-  if (instList) {
-    if (installed.length === 0) {
-      instList.classList.remove('catalog-grid');
-      instList.innerHTML = `<div class="sub" style="padding:16px 0">${esc(t('apps.installed.none', 'No removable apps found on the TV.'))}</div>`;
-    } else {
-      instList.classList.add('catalog-grid');
-      instList.innerHTML = installed.map(app => {
-        const title = app.title || app.id;
-        const monogram = esc(String(title).trim().charAt(0).toUpperCase() || '?');
-        const iconUrl = api('/api/apps/icon?id=' + encodeURIComponent(app.id));
-        const meta = [app.version ? 'v' + app.version : '', app.vendor || ''].filter(Boolean).join(' · ') || t('apps.installed.app', 'Installed app');
-        const sizeBadge = (app.size && typeof fmtSize === 'function') ? fmtSize(app.size) : '';
-        return `<div class="catalog-card">
-          <div class="catalog-card-head">
-            <span class="catalog-card-ico-wrap"><span class="catalog-card-monogram" aria-hidden="true">${monogram}</span><img class="catalog-card-ico" src="${iconUrl}" width="46" height="46" loading="lazy" alt="" onerror="this.style.display='none'"></span>
-            <div class="catalog-card-main">
-              <div class="catalog-card-title">${esc(title)}</div>
-              <div class="catalog-card-meta">${esc(meta)}</div>
-            </div>
-          </div>
-          ${sizeBadge ? `<div class="catalog-card-badges"><span class="app-badge" title="${esc(t('apps.installed.storageTooltip', 'Storage footprint'))}">${esc(sizeBadge)}</span></div>` : ''}
-          ${rowErrorNote(app.id)}
-          <div class="prot-status">
-            <button type="button" class="pill good" onclick="sendCommand('launchApp','${jsq(app.id)}')" ${!d.writable || uninstalling[app.id] ? 'disabled' : ''}>${esc(t('apps.launch.button', 'Launch'))}</button>
-            <button type="button" class="pill ${uninstalling[app.id] ? 'busy' : 'bad'}" onclick="confirmUninstall('${jsq(app.id)}', '${jsq(title)}')" ${!d.writable || uninstalling[app.id] ? 'disabled' : ''}>${esc(uninstalling[app.id] ? t('apps.uninstall.working', 'Uninstalling\u2026') : t('apps.uninstall.button', 'Uninstall'))}</button>
-          </div>
-        </div>`;
-      }).join('');
-    }
-  }
+  renderPushedApps(d);
+  renderInstalledApps();
 
   renderSavedPages(d);
 
@@ -188,6 +367,7 @@ function renderAppsPanel() {
   renderPreload(d);
   renderBackgroundServices(d);
   renderAppDns(d);
+  updateAppsOverview();
   renderQuickAccess(d);
   renderRemoteKeys(d);
   showRemoteTab();
@@ -201,6 +381,8 @@ const RK_PICK_SVGS = {
   'action:brightnessUp': '<circle cx="12" cy="12" r="3.5" fill="currentColor"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/>',
   'action:brightnessDown': '<circle cx="12" cy="12" r="3.5"/><path d="M12 4.5v1M12 18.5v1M4.5 12h1M18.5 12h1"/>',
   'action:powerOff': '<path d="M12 3v8"/><path d="M17.5 6.8a7.5 7.5 0 1 1-11 0"/>',
+  // A microphone with sound waves: held, the key talks to Home Assistant.
+  'action:haVoice': '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M20.5 8.5v5M3.5 8.5v5"/>',
   'action:piccap': '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.8 10.6c.7.6 1.3 1.5 1.3 2.4h5c0-.9.6-1.8 1.3-2.4A6 6 0 0 0 12 3z"/>',
   ha: '<path d="M4 11l8-7 8 7"/><path d="M6 10v9h12v-9"/><circle cx="12" cy="14" r="2"/>',
   'media:ok': '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/>',
@@ -212,7 +394,11 @@ const RK_PICK_SVGS = {
   'media:volumeUp': '<polygon points="3,9 7,9 12,5 12,19 7,15 3,15"/><path d="M16 9a4.5 4.5 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"/>',
   'media:volumeDown': '<polygon points="4,9 8,9 13,5 13,19 8,15 4,15"/><path d="M17 9.5a4 4 0 0 1 0 5"/>',
   'media:mute': '<polygon points="3,9 7,9 12,5 12,19 7,15 3,15"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>',
-  // webOS 11: Glasshouse Home's guide on the Guide key, and the input bar on the Input key.
+  'media:red': '<circle cx="12" cy="12" r="6" fill="var(--red)" stroke="none"/>',
+  'media:green': '<circle cx="12" cy="12" r="6" fill="var(--green)" stroke="none"/>',
+  'media:yellow': '<circle cx="12" cy="12" r="6" fill="#f2c230" stroke="none"/>',
+  'media:blue': '<circle cx="12" cy="12" r="6" fill="var(--blue)" stroke="none"/>',
+  // webOS 11: the Glasshouse IPTV guide on the Guide key, and the input bar on the Input key.
   guide: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M9 10v9"/>',
   // LG's Home: a plain house, where Home Assistant's has a dot inside.
   lgHome: '<path d="M4 11l8-7 8 7"/><path d="M6 10v9h4v-5h4v5h4v-9"/>',
@@ -247,8 +433,8 @@ function qaDevSvg(dev) {
   return '<i class="dico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9h14v3l-2 3H7l-2-3z"/><path d="M8 15v3h8v-3"/></svg></i>';
 }
 
-// Choices that are Glasshouse's own show its icon: its Home, Home's guide.
-const RK_GLASSHOUSE_IDS = { 'action:homeGuide': true, 'com.tvweb.home': true, 'com.tvweb.dashboard': true, 'com.tvweb.homebar': true };
+// Choices that are Glasshouse's own show its icon: its Home, the IPTV guide.
+const RK_GLASSHOUSE_IDS = { 'action:appSwitcher': true, 'action:homeGuide': true, 'com.tvweb.home': true, 'com.tvweb.dashboard': true, 'com.tvweb.homebar': true, 'com.tvweb.settingsbar': true };
 function rkChoiceIconHint(id) {
   const lists = [typeof rkData !== 'undefined' && rkData && rkData.choices, typeof qaData !== 'undefined' && qaData && qaData.choices];
   for (const list of lists) {
@@ -259,7 +445,7 @@ function rkChoiceIconHint(id) {
 }
 // Glasshouse's own choices, in their own group in this order: its Home, Home's
 // guide, its bars and the dashboard. A choice not listed here keeps its group.
-const RK_GLASSHOUSE_ORDER = ['com.webos.app.home', 'com.tvweb.home', 'action:homeGuide', 'com.tvweb.homebar', 'com.tvweb.habar', 'com.tvweb.inputbar', 'com.tvweb.dashboard'];
+const RK_GLASSHOUSE_ORDER = ['com.webos.app.home', 'com.tvweb.home', 'action:homeGuide', 'com.tvweb.homebar', 'com.tvweb.habar', 'com.tvweb.inputbar', 'action:appSwitcher', 'com.tvweb.settingsbar', 'com.tvweb.dashboard'];
 function rkIsGlasshouse(c) {
   if (c.id === 'com.webos.app.home') return c.icon === 'glasshouse';
   return RK_GLASSHOUSE_ORDER.indexOf(c.id) !== -1 || /^com\.tvweb\./.test(c.id);
@@ -268,8 +454,19 @@ function rkGlasshouseFirst(list) {
   const at = id => { const i = RK_GLASSHOUSE_ORDER.indexOf(id); return i === -1 ? RK_GLASSHOUSE_ORDER.length : i; };
   return list.slice().sort((a, b) => at(a.id) - at(b.id));
 }
+// An add-on choice's name: the add-on's, and the action's label in the page's language where it has one.
+function rkAddonTitle(c) {
+  if (!c.label) return c.addonTitle || c.title;
+  const lang = I18N.lang();
+  const label = c.label[lang] || c.label[lang.split('-')[0]] || c.label.en || '';
+  return t('apps.remoteKeys.addonAction', '{addon}: {action}', { addon: c.addonTitle, action: label });
+}
 function rkChoiceIcon(id, kind, title) {
   const k = kind || qaChoiceKind(id, null);
+  if (k === 'addon') {
+    const c = typeof rkData !== 'undefined' && rkData && Array.isArray(rkData.choices) && rkData.choices.find(x => x.id === id);
+    return rkIcon(c && c.app ? c.app : 'com.tvweb.addon.' + String(id).slice(6).split(':')[0]);
+  }
   const hint = rkChoiceIconHint(id);
   if (hint === 'glasshouse') return rkIcon('com.tvweb.dashboard');
   if (hint === 'lgHome') {
@@ -306,6 +503,7 @@ function renderQuickAccess(d) {
   if (q('apps-qa-summary')) q('apps-qa-summary').textContent = t('apps.quickAccess.count', '{n} of 9 set', { n: set });
   qaData = qa;
   qaWritable = !!d.writable;
+  foldQuickAccess(rkData && rkData.remotes);
   // Left alone while a choice is being made in it.
   if (!list || (qaOpen && list.contains(document.activeElement))) {
     if (list && qaOpen) qaDirty = true;
@@ -377,7 +575,7 @@ function toggleQuickAccessKey(tile) {
   pick.setAttribute('aria-label', label);
   pick.innerHTML = `<div class="rk-pick-head"><span>${esc(label)}</span>
       <button type="button" class="rk-close" onclick="closeQuickAccessPicker(true)">${esc(t('apps.remoteKeys.close', 'Close'))}</button></div>
-    <div class="rk-opts">${opt(QA_LG, esc(t('apps.remoteKeys.lg', 'As LG has it')))}${opt('', esc(t('apps.quickAccess.reset', 'None')))}${gone}</div>
+    <div class="rk-opts">${opt(QA_LG, esc(t('apps.remoteKeys.lg', 'Default')))}${opt('', esc(t('apps.quickAccess.reset', 'None')))}${gone}</div>
     ${inputs.length ? `<div class="rk-sub">${esc(t('apps.quickAccess.inputs', 'Inputs'))}</div>
     <div class="rk-opts rk-opts-grid">${inputs.map(c => opt(c.id, `${rkChoiceIcon(c.id, 'input', c.title)}${optLabel(c.title)}`)).join('')}</div>` : ''}
     ${ghs.length ? `<div class="rk-sub">Glasshouse</div>
@@ -456,14 +654,17 @@ window.addEventListener('resize', () => {
 // inputs and the apps.
 const RK_GROUPS = [
   { id: 'streaming', title: () => t('apps.remoteKeys.streaming', 'Streaming buttons'),
-    keys: ['netflix', 'amazon', 'disneyplus', 'rakutentv', 'lgchannels', 'ivi', 'okko', 'kinopoisk', 'shop', 'hulu', 'iplayer', 'freeviewplay', 'slingtv', 'globoplay', 'shahid'] },
-  { id: 'assistant', title: () => t('apps.remoteKeys.assistant', 'Voice assistant buttons'), keys: ['voice', 'alexa', 'googleassistant'] },
+    keys: ['netflix', 'amazon', 'disneyplus', 'rakutentv', 'lgchannels', 'ivi', 'okko', 'kinopoisk', 'shop', 'vkvideo', 'premier', 'hulu', 'iplayer', 'freeviewplay', 'slingtv', 'globoplay', 'shahid'] },
+  { id: 'assistant', title: () => t('apps.remoteKeys.assistant', 'Voice assistant buttons'), keys: ['voice', 'alexa', 'googleassistant', 'yandex'] },
   { id: 'channel', title: () => t('apps.remoteKeys.channel', 'Channel keys'), keys: ['channelup', 'channeldown'] },
   { id: 'colour', title: () => t('apps.remoteKeys.colour', 'Color keys'), keys: ['red', 'green', 'yellow', 'blue'] },
   { id: 'number', title: () => t('apps.remoteKeys.numbers', 'Number keys'), keys: ['num1', 'num2', 'num3', 'num4', 'num5', 'num6', 'num7', 'num8', 'num9', 'num0'] },
   // Anything else, including keys a later server offers.
   { id: 'other', title: () => t('apps.remoteKeys.other', 'Other keys'), keys: null }
 ];
+// A USB keyboard's F1 to F12, in a section of their own inside Remote keys.
+const RK_FKEYS = ['kbdF1', 'kbdF2', 'kbdF3', 'kbdF4', 'kbdF5', 'kbdF6', 'kbdF7', 'kbdF8', 'kbdF9', 'kbdF10', 'kbdF11', 'kbdF12'];
+const isFKey = k => /^kbdF\d+$/.test(k.key);
 // The colour keys' own colours, the one place colour is the key's name.
 const RK_COLOURS = { red: 'var(--red)', green: 'var(--green)', yellow: '#f2c230', blue: 'var(--blue)' };
 let rkData = null;     // the last remoteKeys answer, for the picker
@@ -474,6 +675,9 @@ let rkCols = 0;        // the columns its grid had when it opened
 let rkWritable = false;
 let rkMoreOpen = false;  // the other countries' keys, folded until opened
 let rkOtherOpen = false; // the other remotes' keys, folded until opened
+// The keyboard's F-keys: null follows whether one is set (open if so), true or
+// false once opened or closed by hand.
+let rkFKeysOpen = null;
 
 function rkIcon(id) {
   return `<img class="rk-ico" src="${esc(api('/api/apps/icon?id=' + encodeURIComponent(id)))}" alt="" onerror="this.style.visibility='hidden'">`;
@@ -481,12 +685,15 @@ function rkIcon(id) {
 
 // What a key does, as its tile shows it.
 function rkDoes(k, kindOf) {
-  if (k.action === 'lg') return `<span class="rk-lg">${esc(t('apps.remoteKeys.lg', 'As LG has it'))}</span>`;
+  if (k.action === 'lg') return `<span class="rk-lg">${esc(t('apps.remoteKeys.lg', 'Default'))}</span>`;
   if (k.action === 'nothing') return `<span class="rk-none" aria-hidden="true">⦸</span>${esc(t('apps.remoteKeys.doesNothing', 'Does nothing'))}`;
   const kind = kindOf(k.id);
   if (kind === 'switcher') return `${rkChoiceIcon(k.id, 'switcher', '')}${esc(t('apps.remoteKeys.inputSwitcher', 'Input switcher'))}`;
   if (kind === 'ha') return `${rkChoiceIcon(k.id, 'ha', '')}${esc(t('apps.remoteKeys.toHomeAssistant', 'To Home Assistant'))}`;
   if (kind === 'action' || kind === 'media' || kind === 'guide') return `${rkChoiceIcon(k.id, kind, k.opens)}${esc(k.opens)}`;
+  if (kind === 'capture') return esc(k.opens);
+  // An add-on's name and action can run long: it wraps rather than being cut, so the action shows.
+  if (kind === 'addon') return `${rkChoiceIcon(k.id, kind, k.opens)}<span class="rk-addon-name" translate="no">${esc(k.opens)}</span>`;
   return `${rkChoiceIcon(k.id, kind, k.opens)}<span translate="no">${esc(k.opens)}</span>`;
 }
 
@@ -535,13 +742,17 @@ function renderRemoteChoice(rk) {
   }
 }
 
-// Quick Access is for holding a number key, so it starts closed where every remote in use is known to
-// have none. Only a change of remote opens or closes it again: one opened by hand stays open.
+// Quick Access is for holding a number key: hide it while folding for remotes known to have no
+// number keys (unless slots are already set), and start it closed when shown with slots set.
 function foldQuickAccess(remotes) {
   const disc = q('disc-quickaccess');
+  const qa = typeof qaData !== 'undefined' ? qaData : null;
+  if (!disc || !qa) return;
   const selected = (remotes && remotes.selected) || [];
   const noNumbers = !!(remotes && remotes.folding && selected.length && selected.every(r => r.numberKeys === false));
-  if (!disc || noNumbers === qaClosedForRemote) return;
+  const hasSet = (qa.keys || []).some(k => k.id);
+  disc.hidden = noNumbers && !hasSet;
+  if (noNumbers === qaClosedForRemote) return;
   qaClosedForRemote = noNumbers;
   disc.open = !noNumbers;
 }
@@ -556,17 +767,19 @@ function renderRemoteKeys(d) {
     if (q('apps-remote-filter')) q('apps-remote-filter').hidden = true;
     return;
   }
-  const changed = rk.keys.filter(k => k.action !== 'lg').length;
+  // The remote's keys only: the F-keys count in their own section.
+  const changed = rk.keys.filter(k => !isFKey(k) && k.action !== 'lg').length;
   if (q('apps-rk-summary')) {
     q('apps-rk-summary').textContent = changed
       ? t('apps.remoteKeys.count', '{n} changed', { n: changed })
-      : t('apps.remoteKeys.asLg', 'As LG has it');
+      : t('apps.remoteKeys.asLg', 'Default');
   }
   rkData = rk;
   rkWritable = !!d.writable;
   foldQuickAccess(rk.remotes);
   renderRemoteChoice(rk);
   renderInputs();
+  if (typeof renderSettingsBar === 'function') renderSettingsBar();
   // Left alone while a choice is being made in it.
   if (!list || (rkOpen && list.contains(document.activeElement))) {
     if (list && rkOpen) rkDirty = true;
@@ -576,11 +789,13 @@ function renderRemoteKeys(d) {
   rk.choices.forEach(c => { kinds[c.id] = c.kind; });
   const kindOf = id => kinds[id] || 'app';
   const tile = k => {
+    if (kindOf(k.id) === 'capture') k = { ...k, opens: rk.choices.find(c => c.id === k.id).title };
+    if (kindOf(k.id) === 'addon') k = { ...k, opens: rkAddonTitle(rk.choices.find(c => c.id === k.id)) };
     const dot = RK_COLOURS[k.key] ? `<i class="rk-dot" style="background:${RK_COLOURS[k.key]}"></i>` : '';
     const label = k.action === 'open' && kindOf(k.id) === 'ha' ? t('apps.remoteKeys.toHomeAssistant', 'To Home Assistant')
-      : k.action === 'open' && (kindOf(k.id) === 'media' || kindOf(k.id) === 'action' || kindOf(k.id) === 'guide') ? k.opens
+      : k.action === 'open' && ['media', 'action', 'guide', 'capture'].includes(kindOf(k.id)) ? k.opens
       : k.action === 'open' ? t('apps.remoteKeys.opens', 'Opens {app}', { app: k.opens })
-      : k.action === 'nothing' ? t('apps.remoteKeys.doesNothing', 'Does nothing') : t('apps.remoteKeys.lg', 'As LG has it');
+      : k.action === 'nothing' ? t('apps.remoteKeys.doesNothing', 'Does nothing') : t('apps.remoteKeys.lg', 'Default');
     return `<button type="button" class="rk-key${k.action !== 'lg' ? ' rk-changed' : ''}" data-key="${esc(k.key)}"
         aria-expanded="false" aria-label="${esc(t('apps.remoteKeys.keyLabel', '{key} key', { key: k.title }) + ': ' + label)}"
         ${rkWritable ? '' : 'disabled'} onclick="toggleRemoteKey(this)">
@@ -593,8 +808,9 @@ function renderRemoteKeys(d) {
   const away = rk.keys.filter(k => k.elsewhere && k.action === 'lg');
   // Keys none of the remotes in use has, where the server knows them all (the catalogue); one that is
   // changed stays in sight whatever the remote.
-  const otherRemotes = rk.keys.filter(k => k.offRemote && !k.elsewhere && k.action === 'lg');
-  const placed = new Set(away.concat(otherRemotes).map(k => k.key));
+  const otherRemotes = rk.keys.filter(k => k.offRemote && !k.elsewhere && k.action === 'lg' && !isFKey(k));
+  const fkeys = RK_FKEYS.map(name => rk.keys.find(k => k.key === name)).filter(Boolean);
+  const placed = new Set(away.concat(otherRemotes, fkeys).map(k => k.key));
   const groups = RK_GROUPS.map(g => {
     // In the group's own order, as the remote has them.
     const inGroup = g.keys ? g.keys.map(name => rk.keys.find(k => k.key === name)).filter(Boolean) : rk.keys;
@@ -640,7 +856,38 @@ function renderRemoteKeys(d) {
   const other = otherRemotes.length && !folded ? `<details class="rk-more"${rkOtherOpen ? ' open' : ''} ontoggle="rkOtherOpen = this.open">
       <summary class="rk-grp">${esc(t('apps.remoteKeys.otherRemotes', 'Buttons on other remotes ({n})', { n: otherRemotes.length }))}</summary>
       <div class="rk-grid">${otherRemotes.map(tile).join('')}</div></details>` : '';
-  list.innerHTML = groups + more + other + brightness;
+  // A USB keyboard's F-keys, offered where the TV's key filters can take them (webOS 4 to 10).
+  // Folded unless one is set; opened or closed by hand, it stays so.
+  const fChanged = fkeys.filter(k => k.action !== 'lg').length;
+  const fOpen = rkFKeysOpen === null ? fChanged > 0 : rkFKeysOpen;
+  const keyboard = fkeys.length ? `<details class="rk-more" id="apps-rk-fkeys"${fOpen ? ' open' : ''} ontoggle="rkFKeysOpen = this.open">
+      <summary class="rk-grp">${esc(t('apps.remoteKeys.fkeys', 'Keyboard keys (F1 to F12)'))}</summary>
+      <p class="sub">${esc(t('apps.remoteKeys.fkeysDesc', 'Remap F1 to F12 on a USB keyboard plugged into the TV. Hold Fn if your top row defaults to media keys.'))}</p>
+      <div class="rk-grid">${fkeys.map(tile).join('')}</div></details>` : '';
+  // A receiver's or soundbar's volume over HDMI ARC as the TV's volume bar, where the filter's bar can draw it.
+  const speakerOn = !!rk.speakerVolumeBar;
+  const speaker = rk.speakerBarOffered ? `<div class="rk-grp">${esc(t('apps.remoteKeys.speakerSection', 'Sound system volume'))}</div><div class="prot-table"><div class="prot-row">
+      <div class="prot-main"><div class="prot-title">${esc(t('apps.remoteKeys.speakerBar', 'Show the sound system\'s volume'))}</div>
+        <div class="prot-desc">${esc(rk.speakerBarOverlay
+    ? t('apps.remoteKeys.speakerBarOverlayDesc', 'With a receiver or soundbar on HDMI ARC, shows its volume as it changes, in a bar of Glasshouse\'s own at the right edge. The TV\'s own volume bar is hidden for as long as the sound goes out over ARC.')
+    : t('apps.remoteKeys.speakerBarDesc', 'With a receiver or soundbar on HDMI ARC, shows its volume in the TV\'s volume bar as it changes. The TV\'s own bar may keep showing an old level.'))}</div></div>
+      <div class="prot-status">${renderToggle({ cls: speakerOn ? 'good' : 'idle', label: speakerOn ? t('common.on', 'On') : t('common.off', 'Off'),
+        on: speakerOn, disabled: !rkWritable, onclick: 'rkSetSpeakerBar(this)' })}</div></div></div>` : '';
+  // The TV's own volume in a look of Glasshouse's, where LG's volume view can be stood in for (not webOS 4 or 11).
+  const volStyle = rk.volumeStyle || 'lg';
+  const volDim = rk.volumeHdrDim !== false;
+  const volume = rk.volumeStyleOffered ? `<div class="rk-grp">${esc(t('apps.remoteKeys.volumeSection', 'Volume display'))}</div><div class="prot-table"><div class="prot-row">
+      <div class="prot-main"><div class="prot-title"><label for="apps-rk-volume-style">${esc(t('apps.remoteKeys.volumeStyle', 'Look'))}</label></div>
+        <div class="prot-desc">${esc(t('apps.remoteKeys.volumeStyleDesc', 'How the volume shows when you turn it up or down: LG\'s own bar, a dial at the right edge, or a slim bar low on the screen. LG\'s mute icon stays as it is.'))}</div></div>
+      <div class="prot-status"><select id="apps-rk-volume-style" class="pill-sel" ${rkWritable ? '' : 'disabled'} onchange="rkSetVolume({ volumeStyle: this.value }, this)">
+        ${[['lg', t('apps.remoteKeys.volumeStyleLg', 'LG\'s own')], ['dial', t('apps.remoteKeys.volumeStyleDial', 'Dial')], ['slim', t('apps.remoteKeys.volumeStyleSlim', 'Slim bar')]]
+          .map(o => `<option value="${o[0]}"${o[0] === volStyle ? ' selected' : ''}>${esc(o[1])}</option>`).join('')}
+      </select></div></div>${volStyle !== 'lg' ? `<div class="prot-row">
+      <div class="prot-main"><div class="prot-title">${esc(t('apps.remoteKeys.volumeHdrDim', 'Dimmer in HDR'))}</div>
+        <div class="prot-desc">${esc(t('apps.remoteKeys.volumeHdrDimDesc', 'Draws it darker while HDR video plays, when white is much brighter.'))}</div></div>
+      <div class="prot-status">${renderToggle({ cls: volDim ? 'good' : 'idle', label: volDim ? t('common.on', 'On') : t('common.off', 'Off'),
+        on: volDim, disabled: !rkWritable, onclick: 'rkSetVolume({ volumeHdrDim: this.dataset.on !== \'1\' }, this)' })}</div></div>` : ''}</div>` : '';
+  list.innerHTML = groups + more + other + keyboard + brightness + speaker + volume;
   rkDirty = false;
   if (rkOpen) {
     const tile = list.querySelector(`.rk-key[data-key="${CSS.escape(rkOpen)}"]`);
@@ -681,9 +928,14 @@ function toggleRemoteKey(tile) {
   const offered = c => c.kind === 'app' || (c.kind === 'action' && !k.noScreenOff) || (c.kind === 'guide' && k.homeGuide);
   const ghs = rkGlasshouseFirst(rkData.choices.filter(c => offered(c) && rkIsGlasshouse(c) && fits(c)));
   const apps = rkData.choices.filter(c => c.kind === 'app' && !rkIsGlasshouse(c) && fits(c));
+  // Installed add-ons, and each way one can be opened, where the key filter can open them.
+  const addons = rkData.choices.filter(c => c.kind === 'addon');
   const optLabel = text => `<span class="rk-opt-label" translate="no">${esc(text)}</span>`;
-  // webOS 11's Input key: Glasshouse's input bar among its choices.
-  const barChoice = nativeInput ? rkData.choices.filter(c => c.kind === 'inputbar').map(c => opt(c.id, `${rkChoiceIcon(c.id, 'inputbar', c.title)}<span>${esc(c.title)}</span>`)).join('') : '';
+  // webOS 11's Input key, and the AI, Alexa and Home Hub buttons: Glasshouse's input bar among their choices.
+  const barChoice = nativeInput || k.inputBar ? rkData.choices.filter(c => c.kind === 'inputbar').map(c => opt(c.id, `${rkChoiceIcon(c.id, 'inputbar', c.title)}<span>${esc(c.title)}</span>`)).join('') : '';
+  const captures = k.noCapture ? [] : rkData.choices.filter(c => c.kind === 'capture');
+  const capture = captures.find(c => c.id === cur);
+  const captureParts = capture ? capture.id.split(':') : ['capture', 'DISPLAY', '1920x1080'];
   // LG's input switcher and Screen off, beside As LG has it and Nothing.
   const switchers = nativeInput ? '' : rkData.choices.filter(c => c.kind === 'switcher')
     .map(c => opt(c.id, `${rkChoiceIcon(c.id, 'switcher', '')}<span>${esc(t('apps.remoteKeys.inputSwitcher', 'Input switcher'))}</span>`)).join('') +
@@ -701,22 +953,38 @@ function toggleRemoteKey(tile) {
   pick.setAttribute('aria-label', t('apps.remoteKeys.keyLabel', '{key} key', { key: k.title }));
   pick.innerHTML = `<div class="rk-pick-head"><span translate="no">${esc(t('apps.remoteKeys.keyLabel', '{key} key', { key: k.title }))}</span>
       <button type="button" class="rk-close" onclick="closeRemoteKeyPicker(true)">${esc(t('apps.remoteKeys.close', 'Close'))}</button></div>
-    ${k.blocksApp ? `<div class="pv-note">${esc(t('apps.remoteKeys.blocksAlexa', 'Setting this key stops Alexa from opening until it is As LG has it again. Amazon still shows that Alexa is loading for a few seconds.'))}</div>` : ''}
+    ${k.blocksApp ? `<div class="pv-note">${esc(t('apps.remoteKeys.blocksAlexa', 'Setting this key stops Alexa from opening until it is set back to Default. Amazon still shows that Alexa is loading for a few seconds.'))}</div>` : ''}
     ${k.observedColor ? `<div class="pv-note">${esc(t('apps.remoteKeys.observedColor', 'Glasshouse must be running for this shortcut. The key may still perform its original action in the current app.'))}</div>` : ''}
-    ${k.replacesVoice ? `<div class="pv-note">${esc(t('apps.remoteKeys.replacesVoice', 'Set to anything else, this button no longer starts voice control. As LG has it brings it back.'))}</div>` : ''}
+    ${k.replacesVoice ? `<div class="pv-note">${esc(t('apps.remoteKeys.replacesVoice', 'Set to anything else, this button no longer starts voice control. Default brings it back.'))}</div>` : ''}
     ${k.homeGuide ? `<div class="pv-note">${esc(t('apps.remoteKeys.guideNative', 'On this TV the Guide key needs a change to LG’s key handler. Setting it restarts the TV’s screen once, and again each time the TV starts.'))}</div>` : ''}
+    ${k.guideInputs ? `<div class="pv-note">${esc(k.guideInputs === 'iptv'
+      ? t('apps.remoteKeys.guideInputsIptv', 'While Live TV or an HDMI input is on screen, the TV opens its own guide instead, unless this key opens the Glasshouse IPTV guide.')
+      : t('apps.remoteKeys.guideInputs', 'While Live TV or an HDMI input is on screen, the TV opens its own guide instead.'))}</div>` : ''}
     ${k.nativeInput ? `<div class="pv-note">${esc(t('apps.remoteKeys.inputNative', 'On this TV the Input key needs a change to LG’s key handler. Setting it, or setting it back to LG’s list, restarts the TV’s screen once, and the change is made again each time the TV starts.'))}</div>` : ''}
-    ${k.channelNative ? `<div class="pv-note">${esc(t('apps.remoteKeys.channelNative', 'On this TV the channel keys need a change to LG’s key handler. Setting one, or setting one back to As LG has it, restarts the TV’s screen once, and the change is made again each time the TV starts. While set, the key no longer changes the channel.'))}</div>` : ''}
+    ${k.channelNative ? `<div class="pv-note">${esc(t('apps.remoteKeys.channelNative', 'On this TV the channel keys need a change to LG’s key handler. Setting one, or setting one back to Default, restarts the TV’s screen once, and the change is made again each time the TV starts. While set, the key no longer changes the channel.'))}</div>` : ''}
     ${k.observedChannel ? `<div class="pv-note">${esc(t('apps.remoteKeys.observedChannel', 'Glasshouse must be running for this shortcut. The key may still change the channel.'))}</div>` : ''}
-    ${k.numberKey ? `<div class="pv-note">${esc(t('apps.remoteKeys.numberKey', 'Set to anything else, this key no longer types its number, in Live TV or a PIN, and holding it no longer opens what Quick Access sets for it. As LG has it brings both back.'))}</div>` : ''}
-    ${k.turnsOffVoice ? `<div class="pv-note">${esc(t('apps.remoteKeys.turnsOffVoice', 'Setting this key switches off LG\'s voice assistant, so voice search, the AI assistant and the microphone stop working until it is As LG has it again.'))}</div>` : ''}
-    <div class="rk-opts">${opt('lg', esc(t('apps.remoteKeys.lg', 'As LG has it')))}${k.noNothing ? '' : opt('nothing', `<span aria-hidden="true">⦸</span> ${esc(t('apps.remoteKeys.nothing', 'Nothing'))}`)}${switchers}${barChoice}${gone}</div>
+    ${k.numberKey ? `<div class="pv-note">${esc(t('apps.remoteKeys.numberKey', 'Set to anything else, this key no longer types its number, in Live TV or a PIN, and holding it no longer opens what Quick Access sets for it. Default brings both back.'))}</div>` : ''}
+    ${k.turnsOffVoice ? `<div class="pv-note">${esc(t('apps.remoteKeys.turnsOffVoice', 'Setting this key switches off LG\'s voice assistant, so voice search, the AI assistant and the microphone stop working until it is set back to Default.'))}</div>` : ''}
+    <div class="rk-opts">${opt('lg', esc(t('apps.remoteKeys.lg', 'Default')))}${k.noNothing ? '' : opt('nothing', `<span aria-hidden="true">⦸</span> ${esc(t('apps.remoteKeys.nothing', 'Nothing'))}`)}${switchers}${barChoice}${gone}</div>
     ${media.length ? `<div class="rk-sub">${esc(t('apps.remoteKeys.buttons', 'Buttons'))}</div>
     <div class="rk-opts rk-opts-grid">${media.map(c => opt(c.id, `${rkChoiceIcon(c.id, 'media', c.title)}<span class="rk-opt-label">${esc(c.title)}</span>`)).join('')}</div>` : ''}
+    ${captures.length ? `<div class="rk-sub">${esc(t('apps.remoteKeys.screenshots', 'Screenshots'))}</div>
+    <div class="rk-capture-groups">
+    <div class="rk-opts" role="group" aria-label="${esc(t('tools.screenshots.method', 'Capture'))}">
+      ${opt('capture:DISPLAY:' + captureParts[2], esc(t('tools.screenshots.display', 'Full screen')))}
+      ${opt('capture:VIDEO:' + captureParts[2], esc(t('tools.screenshots.video', 'Video only')))}
+      ${opt('capture:GRAPHIC:' + captureParts[2], esc(t('tools.screenshots.graphic', 'Graphics only')))}
+    </div>
+    <div class="rk-opts" role="group" aria-label="${esc(t('tools.screenshots.resolution', 'Resolution'))}">
+      ${['3840x2160', '1920x1080', '960x540'].map(size => opt('capture:' + captureParts[1] + ':' + size, size.replace('x', '×'))).join('')}
+    </div>
+    </div>` : ''}
     ${inputs.length ? `<div class="rk-sub">${esc(t('apps.remoteKeys.inputs', 'Inputs'))}</div>
     <div class="rk-opts rk-opts-grid">${inputs.map(c => opt(c.id, `${rkChoiceIcon(c.id, 'input', c.title)}${optLabel(c.title)}`)).join('')}</div>` : ''}
     ${ghs.length ? `<div class="rk-sub">Glasshouse</div>
     <div class="rk-opts rk-opts-grid">${ghs.map(c => opt(c.id, `${rkChoiceIcon(c.id, c.kind, c.title)}${optLabel(c.title)}`)).join('')}</div>` : ''}
+    ${addons.length ? `<div class="rk-sub">${esc(t('apps.remoteKeys.addons', 'Add-ons'))}</div>
+    <div class="rk-opts rk-opts-grid">${addons.map(c => opt(c.id, `${rkChoiceIcon(c.id, 'addon', c.title)}${optLabel(rkAddonTitle(c))}`)).join('')}</div>` : ''}
     ${apps.length ? `<div class="rk-sub">${esc(t('apps.remoteKeys.apps', 'Apps'))}</div>
     <div class="rk-opts rk-opts-grid">${apps.map(c => opt(c.id, `${rkChoiceIcon(c.id, 'app', c.title)}${optLabel(c.title)}`)).join('')}</div>` : ''}`;
   after.after(pick);
@@ -804,6 +1072,8 @@ async function chooseRemoteKey(btn) {
     closeRemoteKeyPicker(false, !(rk && appsData));
   }
   if (error) alert(t('apps.remoteKeys.failed', 'Could not change it: {error}', { error }));
+  // The Home Assistant tab's Voice switch follows a key set to it, or set away from it, here.
+  if (typeof loadHaVoice === 'function') loadHaVoice();
   if (rk && appsData) {
     appsData.remoteKeys = rk.supported ? rk : null;
     renderRemoteKeys(appsData);
@@ -842,6 +1112,44 @@ async function rkSetBrightnessBarStyle(value) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ brightnessBarStyle: value })
+    });
+    const r = await res.json();
+    if (!r || !r.ok) error = (r && r.error) || t('common.unknownError', 'unknown error');
+  } catch (e) {
+    error = e.message;
+  }
+  if (error) alert(t('apps.remoteKeys.failed', 'Could not change it: {error}', { error }));
+  await refreshRemoteKeys();
+}
+
+async function rkSetVolume(body, input) {
+  if (input) { input.disabled = true; input.classList.add('busy'); }
+  let error = null;
+  try {
+    const res = await fetch(api('/api/remotekeys'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const r = await res.json();
+    if (!r || !r.ok) error = (r && r.error) || t('common.unknownError', 'unknown error');
+  } catch (e) {
+    error = e.message;
+  }
+  if (error) alert(t('apps.remoteKeys.failed', 'Could not change it: {error}', { error }));
+  await refreshRemoteKeys();
+}
+
+async function rkSetSpeakerBar(btn) {
+  const on = !(btn.dataset.on === '1');
+  btn.disabled = true;
+  btn.classList.add('busy');
+  let error = null;
+  try {
+    const res = await fetch(api('/api/remotekeys'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ speakerVolumeBar: on })
     });
     const r = await res.json();
     if (!r || !r.ok) error = (r && r.error) || t('common.unknownError', 'unknown error');
@@ -1399,7 +1707,13 @@ function renderAppDns(d) {
   const apps = d.appDns;
   if (!disc) return;
   disc.hidden = !apps;
-  if (!apps) return;
+  if (q('apps-sub-net')) q('apps-sub-net').hidden = !apps;
+  if (typeof syncSubtabs === 'function') syncSubtabs(q('apps-subnav'));
+  if (q('apps-kpi-net')) q('apps-kpi-net').hidden = !apps;
+  if (!apps) {
+    if (appsSubView === 'network') setAppsSubView('installed');
+    return;
+  }
   const own = a => a.servers.length > 0 || !!a.doh;
   const numSet = apps.filter(own).length;
   q('apps-dns-summary').textContent = !numSet ? t('apps.dns.noneSet', 'None set')
@@ -1559,6 +1873,7 @@ async function toggleTileVisibility(appId, makeHidden) {
   renderHome();
   const ep = makeHidden ? '/api/apps/hide' : '/api/apps/unhide';
   let error = null;
+  let afterRestart = false;
   try {
     const res = await fetch(api(ep), {
       method: 'POST',
@@ -1567,6 +1882,7 @@ async function toggleTileVisibility(appId, makeHidden) {
     });
     const d = await res.json();
     if (!d || !d.ok) error = (d && d.error) || t('common.unknownError', 'unknown error');
+    else afterRestart = !!d.afterRestart;
   } catch (e) {
     error = e.message;
   }
@@ -1577,6 +1893,8 @@ async function toggleTileVisibility(appId, makeHidden) {
   if (Object.keys(tilePending).length) renderHome();
   else await loadHome();
   if (error) alert(t('apps.tile.failed', 'Could not update tile: {error}', { error }));
+  // webOS 2 without the experimental switch: sam rereads its list at the next start.
+  else if (afterRestart) alert(t('apps.tile.afterRestart', 'The app comes back on the Home screen after the TV next restarts. To bring it back straight away, turn on Home screen tile hiding under Server → Advanced → Experimental features.'));
 }
 
 async function setTileHiding(enabled) {
@@ -1599,6 +1917,7 @@ async function setTileHiding(enabled) {
         renderHome();
       }
       await loadHome();
+      if (d.afterRestart) alert(t('apps.tiles.afterRestart', 'The apps hidden here come back on the Home screen after the TV next restarts.'));
     } else {
       alert(t('apps.tiles.failed', 'Could not update tile hiding: {error}', { error: (d && d.error) || t('common.unknownError', 'unknown error') }));
       renderHome();

@@ -16,6 +16,14 @@
  * elsewhere. The page asks every second whether its question still stands,
  * and closes when it does not.
  *
+ * "look": "corner" draws it as a smaller card in the bottom right corner,
+ * with Glasshouse's mark, as the update question does; the card in the
+ * middle of the screen otherwise.
+ *
+ * "keyDelay": 2 has the card ignore the remote for its first 2 seconds (up
+ * to 10), so a key pressed just as it comes up, meant for the app behind it,
+ * neither answers nor dismisses it. Without it the card takes keys at once.
+ *
  * The app opens assets/ask.html from the server, as Glasshouse Home's app
  * opens home.html, so the card has Glasshouse's font and answers with a POST
  * behind the CSRF guard. Each question has a random token, handed to the app
@@ -38,6 +46,7 @@ var MAX_TEXT = 200;
 var MAX_LABEL = 40;
 var DEFAULT_TIMEOUT_S = 30;
 var MAX_TIMEOUT_S = 600;
+var MAX_KEY_DELAY_S = 10;
 // The server answers "timeout" itself this long after the page should have,
 // for a page that never opened or never got its answer back.
 var GRACE_MS = 5000;
@@ -47,7 +56,7 @@ var tvAppFn = null;
 /** @type {function(Object): void} */
 var publishFn = function () {};
 var installed = null;   // whether the app is on the TV, once looked at
-var pending = null;     // { id, title, message, options, timeout, seq, token }
+var pending = null;     // { id, title, message, options, timeout, keyDelay, seq, token }
 var backstop = null;
 var seq = 0;
 var answered = null;    // { id, token } of the question last answered
@@ -91,6 +100,9 @@ function parse(raw) {
   if (timeout > MAX_TIMEOUT_S) timeout = MAX_TIMEOUT_S;
   var focus = parseInt(q.focus, 10);
   if (!(focus >= 0 && focus < options.length)) focus = 0;
+  var keyDelay = parseFloat(q.keyDelay);
+  if (!(keyDelay > 0)) keyDelay = 0;
+  if (keyDelay > MAX_KEY_DELAY_S) keyDelay = MAX_KEY_DELAY_S;
   return {
     question: {
       id: trimmed(q.id, MAX_LABEL) || 'question',
@@ -98,10 +110,15 @@ function parse(raw) {
       message: message,
       options: options,
       focus: focus,
-      timeout: timeout
+      timeout: timeout,
+      keyDelay: keyDelay,
+      look: q.look === 'corner' ? 'corner' : 'middle'
     }
   };
 }
+
+// Called as a question goes up: the TV shows one overlay of this kind at a time.
+var onShowFn = function () {};
 
 function finish(eventType, choice) {
   if (!pending) return false;
@@ -130,6 +147,7 @@ function ask(raw, cb) {
   var parsed = parse(raw);
   if (!parsed.question) return cb({ ok: false, error: parsed.error });
   if (!lunaFn) return cb({ ok: false, error: 'not ready' });
+  onShowFn();
   finish('replaced');
   var q = parsed.question;
   q.seq = ++seq;
@@ -187,7 +205,9 @@ function current(token) {
   if (!tokenMatches(token)) return null;
   return {
     seq: pending.seq, id: pending.id, title: pending.title, message: pending.message,
-    options: pending.options, focus: pending.focus, timeout: pending.timeout
+    options: pending.options, focus: pending.focus, timeout: pending.timeout,
+    keyDelay: pending.keyDelay || 0,
+    look: pending.look || 'middle'
   };
 }
 
@@ -241,13 +261,14 @@ function progressFor(token) {
 
 /*
  * opts: luna (call), tvApp(action, cb) the app's install script,
- * publish(event) the answer to MQTT.
+ * publish(event) the answer to MQTT, onShow() as a question goes up.
  */
 function init(opts) {
   opts = opts || {};
   if (opts.luna) lunaFn = opts.luna;
   if (typeof opts.tvApp === 'function') tvAppFn = opts.tvApp;
   if (typeof opts.publish === 'function') publishFn = opts.publish;
+  if (typeof opts.onShow === 'function') onShowFn = opts.onShow;
 }
 
 // The app is reinstalled by a release; it is looked at again before the next question.
@@ -267,5 +288,7 @@ module.exports = {
   progress: progress,
   progressFor: progressFor,
   close: close,
+  // The question up gives way to another overlay: 'replaced'.
+  replace: function () { return finish('replaced'); },
   forgetInstalled: forgetInstalled
 };

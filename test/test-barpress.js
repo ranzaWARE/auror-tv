@@ -65,8 +65,32 @@ function reopening() {
             after(400, function () {
               assert.deepEqual(launched, []);
               console.log('  ✓ not where another app took its place, nor after its first 3 s');
-              console.log('ALL test-barpress.js assertions passed!\n');
-              process.exit(0);
+
+              // Switching from one bar directly to the other: the first bar's exit is expected, not reopened.
+              barPress.seen('com.tvweb.habar', 30);
+              barPress.pressed('com.tvweb.homebar', 31);
+              barPress.exited('com.tvweb.habar');
+              barPress.seen('com.tvweb.homebar', 31);
+              // Also where the first bar exits just before the second bar's press arrives.
+              barPress.seen('com.tvweb.homebar', 32);
+              barPress.exited('com.tvweb.homebar');
+              after(100, function () {
+                barPress.pressed('com.tvweb.habar', 33);
+                barPress.seen('com.tvweb.habar', 33);
+              });
+              after(450, function () {
+                assert.deepEqual(launched, []);
+                assert.strictEqual(barPress.anyShown(), true, 'bar currently open reports anyShown true');
+                barPress.closed('com.tvweb.habar', 33);
+                assert.strictEqual(barPress.anyShown(), false, 'closing the bar clears anyShown');
+                barPress.seen('com.tvweb.settingsbar', 40);
+                assert.strictEqual(barPress.anyShown(), true, 'settingsbar reports anyShown true');
+                barPress.closed('com.tvweb.settingsbar', 40);
+                assert.strictEqual(barPress.anyShown(), false, 'closing settingsbar clears anyShown');
+                console.log('  ✓ switching directly from one bar to the other does not reopen the first');
+                console.log('ALL test-barpress.js assertions passed!\n');
+                process.exit(0);
+              });
             });
           });
         });

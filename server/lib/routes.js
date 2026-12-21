@@ -8,6 +8,12 @@ var zlib = require('zlib');
 var crypto = require('crypto');
 var http = require('http');
 var say = require('./say');
+var routesHome = require('./routes-home');
+var routesAuror = require('./routes-auror');
+var routesMedia = require('./routes-media');
+var routesHa = require('./routes-ha');
+var routesApps = require('./routes-apps');
+var routesSystem = require('./routes-system');
 var lutSlots = require('./lutslots');
 var localAddress4 = require('./util').localAddress4;
 var localAddress6 = require('./util').localAddress6;
@@ -24,80 +30,18 @@ var ha = require('./ha');
 var fetchLib = require('./fetch');
 var devtools = require('./devtools');
 var names = require('./names');
-var aurorUpdate = require('./auror-autoupdate');
-var aurorTv = require('./auror-tv');
-var aurorBeat = require('./auror-beat');
-var aurorHa = require('./auror-ha');
-
-// AUROR's access checks for its own /api/home routes, kept in one block apart from Glasshouse's code.
-
-// The TV's own pages ask for localhost; a page reached through a rebinding
-// name comes from 127.0.0.1 as well, but under its own name.
-function aurorFromTVPage(req) {
-  return fromTV(req) && hostAllowed(req);
-}
-
-// A LAN scanner would otherwise fill tvweb.log on the TV's storage.
-var aurorRefusalsLogged = {};
-function aurorRefuse(req, res, pathname, error) {
-  var address = (req.connection && req.connection.remoteAddress) || '';
-  var seen = address + ' ' + pathname, nowMs = Date.now();
-  if (!(aurorRefusalsLogged[seen] > nowMs - 60000)) {
-    if (Object.keys(aurorRefusalsLogged).length >= 64) aurorRefusalsLogged = {};
-    aurorRefusalsLogged[seen] = nowMs;
-    console.log('auror: refused ' + pathname + ' from ' + address + ' Host ' + String(req.headers.host || ''));
-  }
-  send(res, 403, JSON.stringify({ ok: false, error: error }));
-  return true;
-}
-
-// Home Assistant's panel acts with the owner's long-lived token, so not even the dashboard's token opens it.
-function aurorTvOnly(req, res, pathname) {
-  return aurorFromTVPage(req) ? false : aurorRefuse(req, res, pathname, msg('srv.auror.haTvOnly', 'Home Assistant\'s panel answers only the TV itself.'));
-}
-
-// The token as authed() reads it. Unlike authed(), a request from the TV is
-// not let through without it, since a rebinding name reaches 127.0.0.1 too.
-// Check this when a sync changes how authed() reads the token.
-function aurorTokenGiven(q, req) {
-  if (!config.token) return false;
-  var bearer = /^Bearer\s+(\S+)$/i.exec((req.headers && req.headers.authorization) || '');
-  if (bearer && tokenMatches(bearer[1])) return true;
-  return !!(q && tokenMatches(q.k));
-}
-
-// The SSH switch: from the TV's own pages, or from the network with the token presented.
-function aurorSshWritable(req, q) {
-  return aurorFromTVPage(req) || (!!config.allowControl && !!config.token && aurorTokenGiven(q, req));
-}
-
-// SSH's state with whether this caller may switch it; whether the root password lets in only to one who may.
-function aurorSshReply(req, q, reply) {
-  var writable = aurorSshWritable(req, q);
-  var needsToken = !aurorFromTVPage(req) && !!config.allowControl && !writable;
-  return function (r) {
-    if (r) {
-      r.writable = writable;
-      r.needsToken = needsToken;
-      if (!writable) { delete r.passwordNow; delete r.passwordAfterReboot; }
-    }
-    reply(r);
-  };
-}
-
-function aurorSshSwitch(req, res, u, pathname, body, reply) {
-  if (!aurorSshWritable(req, u.query)) {
-    return aurorRefuse(req, res, pathname, msg('srv.auror.sshNeedsToken', 'Switching SSH from another device needs a token in config.json.'));
-  }
-  return aurorTv.setSsh(!!(body && body.on === true), aurorSshReply(req, u.query, reply));
-}
-
-var aurorWake = require('./auror-wake');
-var aurorSong = require('./auror-song');
 var nosignal = require('./nosignal');
 /** @type {typeof import('./soundbar')} */
 var soundbar = require('./soundbar');
 var soundbarChanging = false;
+/** @type {typeof import('./sonos')} */
+var sonos = require('./sonos');
+var sonosChanging = false;
+// The Sonos part of the TV's Audio page, from the last read. A poll answers
+// with it at once and starts the next read, so a bar that is off the network
+// never holds up the TV's readings.
+var sonosLast = null;
+var sonosReading = false;
 
 var HA_CATEGORIES = ha.HA_CATEGORIES;
 var HA_ENTITIES = ha.HA_ENTITIES;
@@ -108,7 +52,7 @@ var MIME = {
   '.otf': 'font/otf', '.ttf': 'font/ttf', '.woff2': 'font/woff2',
   '.css': 'text/css; charset=utf-8', '.js': 'application/javascript',
   '.json': 'application/json; charset=utf-8',
-  '.png': 'image/png', '.svg': 'image/svg+xml', '.gif': 'image/gif'
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.gif': 'image/gif'
 };
 
 /**
@@ -140,16 +84,22 @@ var telemetryModule = null;
 var oledModule = null;
 /** @type {typeof import('./privacy')} */
 var privacyModule = null;
+/** @type {typeof import('./local-connectivity') | null} */
+var localConnectivityModule = null;
 /** @type {typeof import('./lgsettings')} */
 var lgSettingsModule = null;
 /** @type {typeof import('./audio')} */
 var audioModule = null;
+var signalModule = null;
+var scopesModule = null;
 /** @type {typeof import('./btaudio')} */
 var btAudioModule = null;
 /** @type {typeof import('./game')} */
 var gameModule = null;
 /** @type {typeof import('./apps')} */
 var appsModule = null;
+/** @type {typeof import('./pushedapps') | null} */
+var pushedAppsModule = null;
 /** @type {typeof import('./services')} */
 var servicesModule = null;
 /** @type {typeof import('./preload')} */
@@ -184,24 +134,35 @@ var screensaversModule = null;
 var audioLevelsModule = null;
 /** @type {typeof import('./haentity')} */
 var haEntityModule = null;
+var haVoiceModule = require('./havoice');
+var volumeOverlayModule = require('./volumeoverlay');
 /** @type {typeof import('./habar') | null} */
 var haBarModule = null;
+/** @type {typeof import('./settingsbar') | null} */
+var settingsBarModule = null;
+/** @type {typeof import('./recommended') | null} */
+var recommendedModule = null;
 /** @type {typeof import('./inputbar')} */
 var inputBarModule = null;
 /** @type {typeof import('./inputbanner')} */
 var inputBannerModule = null;
 /** @type {typeof import('./ask')} */
 var askModule = null;
+/** @type {typeof import('./hacamera')} */
+var haCameraModule = null;
 /** @type {typeof import('./updater')} */
 var updaterModule = null;
 /** @type {typeof import('./logs')} */
 var logsModule = null;
+var debugConfigured = false;
 var tvAppFn = null;
 var restartSelfFn = null;
 /** @type {typeof import('./repo')} */
 var repoModule = null;
 /** @type {typeof import('./catalog') | null} */
 var catalogModule = null;
+/** @type {typeof import('./addons') | null} */
+var addonsModule = null;
 /** @type {typeof import('./installer')} */
 var installerModule = null;
 /** @type {typeof import('./prometheus')} */
@@ -228,14 +189,18 @@ var powerModule = null;
 var sshKeysModule = null;
 /** @type {typeof import('./screentime')} */
 var screentimeModule = null;
+var idlePowerOffModule = null;
 /** @type {typeof import('./backup')} */
 var backupModule = null;
+/** @type {typeof import('./screenshots')} */
+var screenshotsModule = null;
 var fromHbcFn = null;
 var tileHidingOffMsg = '';
 var assetPathFn = null;
 var assetDirsList = [];
 var lunaFn = null;
 var getMqttStatusFn = null;
+var mqttTryFn = null;
 var piccapStatusFn = function (cb) { cb(null); };
 var huesyncStatusFn = function (cb) { cb(null); };
 // Whether LG's on-screen keyboard is up: true, false, or null where the TV does not say.
@@ -325,7 +290,7 @@ function setupPending() {
 
 /*
  * Settings the dashboard is allowed to write. Security-sensitive settings in
- * config.json (port, host, allowControl, allowPower, token) stay file-only:
+ * config.json (port, host, allowControl, allowPower, token, readToken) stay file-only:
  * those decide who may reach this server at all, and a UI that can widen its
  * own exposure defeats the point of setting them. The one exception is host,
  * from the TV itself during setup - see setNetworkAccess. Experimental feature
@@ -444,6 +409,84 @@ function handleSoundbar(req, res) {
       done(err, current);
     });
   });
+}
+
+function keepSonos(target, err, device) {
+  if (target === config.sonos) sonosLast = { id: target.id, device: err ? null : device };
+}
+
+// One read at a time; a caller that finds one running is not waited for.
+function readSonos(target, done) {
+  if (sonosReading) return done && done();
+  sonosReading = true;
+  sonos.status(target, function (err, device) {
+    sonosReading = false;
+    keepSonos(target, err, device);
+    if (done) done();
+  });
+}
+
+function handleSonos(req, res) {
+  function reply(status, reason, device) {
+    var paired = config.sonos || {};
+    send(res, status, JSON.stringify({ ok: !reason, reason: reason || null,
+      host: paired.host || '', id: paired.id || '', writable: !!config.allowControl, device: device || null }));
+  }
+  function status(target) {
+    if (!target.id) return reply(200);
+    sonos.status(target, function (err, device) {
+      if (target !== config.sonos) return reply(409, 'busy');
+      keepSonos(target, err, device);
+      reply(err ? 502 : 200, err, device);
+    });
+  }
+  if (req.method === 'GET') return status(config.sonos || {});
+  if (req.method !== 'POST') return reply(405, 'method');
+  if (!config.allowControl || !hostAllowed(req)) return reply(403, 'disabled');
+  return readJsonBody(req, res, function (body) {
+    var target = config.sonos || {};
+    if (body.id !== (target.id || '') || sonosChanging) return reply(409, 'busy');
+    function save(next) {
+      sonosChanging = true;
+      writeSettings({ sonos: next }, function (err) {
+        sonosChanging = false;
+        if (err) return reply(500, 'save');
+        config.sonos = next;
+        status(next || {});
+      });
+    }
+    if (body.action === 'forget') return save(null);
+    if (body.action === 'connect') {
+      sonosChanging = true;
+      return sonos.identify(body.host, function (err, info) {
+        if (!err) return save({ host: info.host, id: info.id });
+        sonosChanging = false;
+        reply(err === 'address' ? 400 : 502, err);
+      });
+    }
+    if (body.action !== 'set' || !target.id) return reply(400, 'invalid');
+    sonosChanging = true;
+    sonos.setMode(target, body.mode, body.enabled, function (err) {
+      sonosChanging = false;
+      if (err) return reply(err === 'invalid' ? 400 : 502, err);
+      status(target);
+    });
+  }, 512);
+}
+
+// The No Signal screen's state, with a picture for each installed screen:
+// its own preview file, else the catalog's picture of it.
+function noSignalStatus() {
+  var st = nosignal.status();
+  var list = (st && st.customScreens) || [];
+  for (var i = 0; i < list.length; i++) {
+    var s = list[i];
+    if (s && !s.preview && s.id && catalogModule && catalogModule.previewUrl) {
+      var prev = catalogModule.previewUrl('nosignal', s.id);
+      if (prev) s.preview = prev;
+    }
+  }
+  return st;
 }
 
 function trimmedString(v) { return typeof v === 'string' ? v.trim() : ''; }
@@ -668,10 +711,13 @@ function ownIdentity() {
   return { id: 'lg_' + key, prefix: 'lgtv_' + key };
 }
 
-var simulatedSetupState = {};
+var simulatedSetupState = { network: null, alwaysReady: null, homeAssistant: null };
 
+// Cleared in place: lib/routes-system holds the same object.
 function resetSimulatedSetup() {
-  simulatedSetupState = { network: null, alwaysReady: null, homeAssistant: null };
+  simulatedSetupState.network = null;
+  simulatedSetupState.alwaysReady = null;
+  simulatedSetupState.homeAssistant = null;
 }
 
 function isSetupEmulated(query, body) {
@@ -681,7 +727,14 @@ function isSetupEmulated(query, body) {
   return false;
 }
 
-function setupState(isDemo) {
+function checkAlwaysOnSupport(cb) {
+  if (telemetryModule && typeof telemetryModule.alwaysOnSupported === 'function') {
+    return telemetryModule.alwaysOnSupported(cb);
+  }
+  cb(false);
+}
+
+function setupState(isDemo, hasAlwaysOn) {
   var m = config.mqtt || {};
   var mqttStat = getMqttStatus();
   var open = networkOpen();
@@ -692,15 +745,22 @@ function setupState(isDemo) {
   var name = telemetryModule ? telemetryModule.localName(ip4, ip6) : null;
   // The TV app shows the address and the name each with the port, as a
   // browser on a phone would open them.
+  var addr = ip4 ? hostPort(ip4, config.port) : (isDemo ? hostPort('192.168.1.131', config.port || 8080) : null);
+  var devInfo = (config && config.device) || null;
+  var devLabel = devInfo && (devInfo.name || devInfo.model);
   var st = {
     ok: true,
     needed: setupPending(),
     writable: config.allowControl,
     network: open,
     token: !!config.token,
-    address: ip4 ? hostPort(ip4, config.port) : (isDemo ? hostPort('192.168.1.131', config.port || 8080) : null),
+    address: addr,
     address6: ip6 ? hostPort(ip6, config.port) : null,
     hostname: name ? hostPort(name, config.port) : null,
+    dashboardUrl: open && addr ? 'http://' + addr + '/' : null,
+    model: (devLabel && devLabel !== 'webOS TV' ? devLabel : null) || (isDemo ? 'LG OLED' : null),
+    webos: telemetryModule && typeof telemetryModule.detectWebosVersion === 'function' ? telemetryModule.detectWebosVersion() : null,
+    recommended: recommendedModule ? recommendedModule.status(isDemo, !!hasAlwaysOn) : null,
     homeAssistant: (isDemo && simulatedSetupState.homeAssistant) ? simulatedSetupState.homeAssistant : { configured: !!(m.enabled && m.host), state: mqttStat.state },
     handoff: HANDOFF.server ? handoffUrl() : (isDemo ? 'http://' + hostPort(ip4 || '192.168.1.131', config.port || 8080) + '/?c=demo' : null)
   };
@@ -849,7 +909,7 @@ function missingAssetsPage() {
  * The apps LG keeps ready, each marked noIcon where it has none to show, such
  * as Yandex Alice on a C2, so the page does not ask for one and get a 404.
  */
-function preloadWithIcons(cb) {
+function preloadWithIcons(cb, snapshot) {
   preloadModule.getPreload(function (pRes) {
     var apps = (pRes && pRes.apps) || [];
     var left = apps.length;
@@ -860,7 +920,7 @@ function preloadWithIcons(cb) {
         if (--left === 0) cb(pRes);
       });
     });
-  });
+  }, snapshot);
 }
 
 /*
@@ -1009,6 +1069,8 @@ function loadUI() {
 function updateSummary() {
   var s = updaterModule.updateSummary();
   s.tvUpdatesBlocked = privacyModule.tvUpdatesBlocked();
+  // LG's own switch for store apps updating by themselves; null where the TV has none.
+  s.appAutoUpdate = controlsModule && controlsModule.appAutoUpdate ? controlsModule.appAutoUpdate() : null;
   s.devtools = devtools.status();
   s.allowNetworkDebugger = !!(config && config.allowNetworkDebugger);
   s.allowTileHiding = !!(appsModule && appsModule.tileHidingAllowed && appsModule.tileHidingAllowed());
@@ -1081,12 +1143,39 @@ function send(res, code, body, type) {
 // only on the configured token's length. node 0.12 has no
 // crypto.timingSafeEqual. charCodeAt past the end is NaN, which | and ^ read
 // as 0; the length check catches the difference.
-function tokenMatches(given) {
-  var want = config.token;
+function secretMatches(given, want) {
   if (typeof given !== 'string') return false;
   var diff = given.length ^ want.length;
   for (var i = 0; i < want.length; i++) diff |= given.charCodeAt(i) ^ want.charCodeAt(i);
   return diff === 0;
+}
+
+function tokenMatches(given) {
+  return secretMatches(given, config.token);
+}
+
+function readTokenMatches(given) {
+  return !!config.readToken && secretMatches(given, config.readToken);
+}
+
+// The token from the tvweb_k cookie set on the first ?k= visit, or ''. Any
+// client can send a cookie, so a value that is not valid percent-encoding is
+// no cookie: decodeURIComponent throws on one, which would stop the server.
+function cookieToken(req) {
+  var h = req && req.headers && req.headers.cookie;
+  if (typeof h !== 'string' || !h) return '';
+  var m = /(?:^|;\s*)tvweb_k=([^;]+)/.exec(h);
+  if (!m) return '';
+  try { return decodeURIComponent(m[1]); } catch (e) { return ''; }
+}
+
+// The read token comes as a header or ?k= only. The tvweb_k cookie is set
+// for the main token alone, and monitors send a header.
+function readAuthed(q, req) {
+  if (!config.token || !config.readToken) return false;
+  var bearer = /^Bearer\s+(\S+)$/i.exec((req && req.headers && req.headers.authorization) || '');
+  if (bearer && readTokenMatches(bearer[1])) return true;
+  return !!(q && readTokenMatches(q.k));
 }
 
 function authed(q, req) {
@@ -1096,6 +1185,7 @@ function authed(q, req) {
   var bearer = /^Bearer\s+(\S+)$/i.exec((req && req.headers && req.headers.authorization) || '');
   if (bearer && tokenMatches(bearer[1])) return true;
   if (q && tokenMatches(q.k)) return true;
+  if (tokenMatches(cookieToken(req))) return true;
   // The on-TV dashboard app fetches from localhost and has no way to carry a
   // token (there is no login prompt on a TV remote).  A process on the TV
   // already has root, so the token adds nothing for local requests.
@@ -1120,6 +1210,56 @@ function fromTV(req) {
   return ra === '127.0.0.1' || ra === '::1' || ra === '::ffff:127.0.0.1';
 }
 
+// What the read token may GET or HEAD; anything else under /api/ is 403.
+// Exact paths, so a route added later stays closed until it is listed.
+var READ_ROUTES = {
+  // Basic liveness and cached TV state for monitoring.
+  '/api/caps': true,
+  '/api/stats': true,
+  '/api/prometheus/metrics': true,
+  '/api/update': true,
+  '/api/perf': true,
+  '/api/tv-activity': true,
+  '/api/cpu': true,
+  '/api/hdmi': true,
+  '/api/inputs': true,
+  // Read-only audio, frame-rate and panel-health summaries.
+  '/api/audio': true,
+  '/api/game/fps': true,
+  '/api/oledcare': true,
+  // IPTV health counts expose no provider credentials.
+  '/api/iptv/health': true,
+  // These log views are forcibly redacted at the gate.
+  '/api/logs': true,
+  '/api/logs/power-timeouts': true,
+  // Read-only history and screen-time status.
+  '/api/history': true,
+  '/api/screentime': true
+};
+
+// Monitors do not need network identity. Hostnames reverse-resolve addresses;
+// /api/sysinfo stays with the main token too.
+function withoutNetworkIdentity(stats) {
+  if (!stats || typeof stats !== 'object') return stats;
+  var copy = {};
+  for (var key in stats) {
+    if (!Object.prototype.hasOwnProperty.call(stats, key) ||
+        key === 'mac' || key === 'address' || key === 'address6' ||
+        key === 'ssid' || key === 'hostname') continue;
+    copy[key] = stats[key];
+  }
+  if (stats.remote && typeof stats.remote === 'object') {
+    var remote = {};
+    for (var remoteKey in stats.remote) {
+      if (Object.prototype.hasOwnProperty.call(stats.remote, remoteKey) && remoteKey !== 'mac') {
+        remote[remoteKey] = stats.remote[remoteKey];
+      }
+    }
+    copy.remote = remote;
+  }
+  return copy;
+}
+
 /*
  * CSRF guard shared by every POST that changes something. No CORS grant is
  * sent, so another site cannot read the reply - but a POST with a "simple"
@@ -1140,7 +1280,12 @@ function postGuard(req, res, wantType, exact) {
   if (origin) {
     var hostHdr = String(req.headers.host || '');
     var oHost = String(origin).replace(/^https?:\/\//, '');
-    if (oHost !== hostHdr) {
+    // An app's own page on the TV, such as an add-on's, is on file://: webOS 4
+    // sends "file://<app id>" (a B8), webOS 9 no Origin at all (a C2). A
+    // browser elsewhere preflights a JSON POST from a file:// page, which is
+    // never approved, and only a request from the TV itself gets past here.
+    var tvApp = (origin === 'null' || /^file:\/\//.test(origin)) && fromTV(req);
+    if (oHost !== hostHdr && !tvApp) {
       send(res, 403, JSON.stringify({ ok: false, error: 'cross-origin request refused' }));
       return false;
     }
@@ -1318,122 +1463,6 @@ function handleUpload(req, res) {
   });
 }
 
-function handleInstallRoute(req, res, u, pathname) {
-  if (!config.allowControl) return installError(res, msg('srv.controlsOff', 'controls disabled in config'), 403);
-
-  if (pathname === '/api/apps/catalog' && req.method === 'GET') {
-    return repoModule.getCatalog(!!(u.query && u.query.force), function (r) {
-      send(res, 200, JSON.stringify(r));
-    });
-  }
-  if (pathname === '/api/apps/install/status' && req.method === 'GET') {
-    var st = installerModule.status();
-    st.ok = true;
-    st.writable = !!config.allowControl;
-    var via = sideloadVia(req);
-    st.sideload = via !== null;
-    st.sideloadVia = via;
-    return send(res, 200, JSON.stringify(st));
-  }
-  if (req.method !== 'POST') return send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
-
-  if (pathname === '/api/apps/install/fetch') {
-    return readJsonBody(req, res, function (body) {
-      if (typeof body.id !== 'string' || !body.id) return installError(res, msg('srv.install.idRequired', 'an app id is required'));
-      var from = typeof body.repo === 'string' && body.repo ? body.repo : null;
-      repoModule.findPackage(body.id, from, function (err, pkg) {
-        if (err) return installError(res, err.message);
-        installerModule.start({ source: 'catalog', pkg: pkg, auto: body.auto === true }, installReply(res));
-      });
-    });
-  }
-  if (pathname === '/api/apps/install/url') {
-    if (!sideloadVia(req)) return sideloadRefused(res);
-    return readJsonBody(req, res, function (body) {
-      var err = fetchLib.validateUrl(body.url);
-      if (err) return installError(res, err);
-      var sha = body.sha256;
-      if (sha !== undefined && sha !== null && sha !== '' && !/^[0-9a-f]{64}$/i.test(String(sha))) {
-        return installError(res, msg('srv.install.badHash', 'the sha256 hash must be 64 hexadecimal digits'));
-      }
-      installerModule.start({ source: 'url', url: body.url, sha256: sha || null }, installReply(res));
-    });
-  }
-  if (pathname === '/api/apps/install/upload') {
-    if (!sideloadVia(req)) return sideloadRefused(res);
-    return handleUpload(req, res);
-  }
-  if (pathname === '/api/apps/install/confirm') {
-    return readJsonBody(req, res, function (body) {
-      installerModule.confirm({
-        jobId: body.jobId, elevate: body.elevate === true, confirmRoot: body.confirmRoot,
-        replaceStore: body.replaceStore === true
-      }, installReply(res));
-    });
-  }
-  if (pathname === '/api/apps/install/cancel') {
-    return readJsonBody(req, res, function (body) {
-      installerModule.cancel(body.jobId, function (err) {
-        if (err) return installError(res, String(err));
-        send(res, 200, JSON.stringify({ ok: true }));
-      });
-    });
-  }
-  if (pathname === '/api/apps/install/repos') {
-    // A catalog is trusted to offer packages, as a URL install is, so adding
-    // or removing one needs what a URL install needs.
-    if (!sideloadVia(req)) return sideloadRefused(res);
-    return readJsonBody(req, res, function (body) {
-      var list = repoModule.repoUrls().slice(1);
-      function save(next) {
-        config.apps = config.apps || {};
-        config.apps.repos = next;
-        writeSettings({ apps: { repos: next } }, function (err) {
-          if (err) return installError(res, err.message);
-          repoModule.forget();
-          send(res, 200, JSON.stringify({ ok: true, repos: next }));
-        });
-      }
-      if (body.action === 'remove') {
-        var at = list.indexOf(body.url);
-        if (at < 0) return installError(res, msg('srv.repo.notAdded', 'that catalog is not one added here'));
-        list.splice(at, 1);
-        console.log('apps: catalog removed: ' + body.url);
-        return save(list);
-      }
-      if (body.action !== 'add') return installError(res, msg('srv.repo.badAction', 'action must be add or remove'));
-      if (list.length >= MAX_REPOS) {
-        return installError(res, msg('srv.repo.tooMany', 'at most {n} catalogs can be added', { n: MAX_REPOS }));
-      }
-      repoModule.checkCatalog(body.url, function (err, found) {
-        if (err) return installError(res, err.message);
-        if (found === repoModule.DEFAULT_REPO || list.indexOf(found) >= 0) {
-          return installError(res, msg('srv.repo.already', 'that catalog is already listed'));
-        }
-        list.push(found);
-        console.warn('security: catalog added from dashboard: ' + found);
-        save(list);
-      });
-    });
-  }
-  if (pathname === '/api/apps/install/sideload') {
-    return readJsonBody(req, res, function (body) {
-      var enable = body.enabled === true;
-      config.apps = config.apps || {};
-      config.apps.sideload = enable;
-      writeSettings({ apps: { sideload: enable } }, function (err) {
-        if (err) return installError(res, err.message);
-        if (enable) {
-          console.warn('security: apps.sideload enabled from dashboard; arbitrary IPK installations allowed');
-        } else {
-          console.log('apps: apps.sideload disabled');
-        }
-        send(res, 200, JSON.stringify({ ok: true, sideload: enable, sideloadVia: sideloadVia(req) }));
-      });
-    });
-  }
-  return send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
-}
 
 function getSettingsPayload() {
   var mc = config.mqtt || {};
@@ -1532,564 +1561,29 @@ function lgHomeOptions(glasshouseHome, cb) {
  * but the layout and what is open, so it needs no allowControl; anything from
  * the network does.
  */
-function handleHomeRoute(req, res, u, pathname) {
-  function reply(r) { send(res, r && r.ok === false ? 400 : 200, JSON.stringify(r)); }
-  if (req.method === 'GET') {
-    // ?with=catalogue,channels adds what the TV app's Home section lists, and
-    // lghome LG's Home's own options, in one answer.
-    if (pathname === '/api/home') {
-      var wants = String((u.query && u.query['with']) || '').split(',');
-      return homeModule.status(function (st) {
-        st.writable = !!config.allowControl || fromTV(req);
-        st.launchers = homeLauncherModule ? homeLauncherModule.status() : null;
-        st.bar = homebarModule ? homebarModule.status() : null;
-        st.launcherUpload = sideloadVia(req) !== null;
-        // What the Home pane draws its colour previews' clock as.
-        st.clockHour12 = clockHour12();
-        // The Home tab also holds LG's Home's layout and hidden system apps, so
-        // it is there wherever either is, Glasshouse Home or not (a B8).
-        st.lgHomeAvailable = lgHomeLayoutAvailable() || tileHidingAvailable();
-        // Open Home at power-on is on the Home tab too, wherever LG has it.
-        if (st.lgHomeAvailable || st.homeAutoLaunch !== undefined) st.available = true;
-        withLgHome(function () {
-          if (wants.indexOf('catalogue') === -1) return reply(st);
-          homeModule.catalogue(function (c) {
-            st.catalogue = c;
-            if (wants.indexOf('channels') === -1) return reply(st);
-            homeModule.channelList(function (list) {
-              st.channels = list;
-              reply(st);
-            });
-          });
-        });
-        function withLgHome(next) {
-          if (wants.indexOf('lghome') === -1 || !st.lgHomeAvailable) return next();
-          lgHomeOptions(st.enabled, function (lg) {
-            st.lgHome = lg;
-            next();
-          });
-        }
-      });
-    }
-    if (pathname === '/api/home/catalogue') {
-      return homeModule.catalogueReply(reply, function (c) {
-        // For the view's own settings.
-        c.jellyfin = homeModule.jellyfin.status();
-        c.tmdb = homeModule.search.status();
-        c.immich = homeModule.immich.status();
-        c.ha = aurorHa.status();
-        c.update = aurorUpdate.status();
-        // AUROR: its power button and switching off after the screen saver go with allowPower.
-        c.power = !!config.allowPower;
-        // Why Mimus cannot follow the beat on this TV, for its setting's line (lib/auror-beat).
-        c.beat = { unavailable: aurorBeat.unavailable() };
-        c.saver = screensaversModule ? { mode: screensaversModule.screensaverMode(), level: screensaversModule.screensaverLevel(),
-          available: !screensaversModule.heldBack() } : null;
-      });
-    }
-    if (pathname === '/api/home/channels') {
-      return homeModule.channelList(function (list) { reply({ ok: true, channels: list, tuner: !!list }); });
-    }
-    // A custom launcher's own saved values (Glasshouse.storage).
-    if (pathname === '/api/home/store' && homeLauncherModule) return homeLauncherModule.store(reply);
-    if (pathname === '/api/home/guide') return homeModule.guide(function (g) { reply({ ok: true, guide: g }); });
-    if (pathname === '/api/home/now') {
-      // homeInFront: Glasshouse Bar, opened by a remote key, does nothing over Glasshouse Home (#1499).
-      return homeModule.now(function (r) {
-        if (r && typeof r === 'object' && typeof homeModule.viewInFront === 'function') r.homeInFront = homeModule.viewInFront();
-        reply(r);
-      });
-    }
-    // Glasshouse Bar's page, as it opens: whether LG's Home is drawn under it, to be covered.
-    if (pathname === '/api/home/bar-open') return reply({ ok: true, lgHomeUnder: homeModule.barOpened() });
-    if (pathname === '/api/home/look') {
-      var look = { ok: true, look: homeModule.layout().look, lang: homeModule.viewLang(), music: false, beat: null };
-      return homeModule.musicPlaying(function (playing) {
-        // The AUROR screen saver asks every 5 s: the beat's capture runs only while it does (lib/auror-beat).
-        aurorBeat.polled(playing);
-        // A music app said to play that the capture hears silent is paused.
-        var music = look.music = playing && !aurorBeat.silent();
-        if (music && aurorBeat.followed(look.look)) {
-          look.beat = aurorBeat.beat();
-          // The saver stops asking for a beat that cannot come.
-          var never = aurorBeat.unavailable();
-          if (never) look.beatUnavailable = never;
-        }
-        if (!music) return reply(look);
-        // The song's title and artist, where the TV names them (lib/auror-song).
-        aurorSong.read(function (song) {
-          if (song) look.song = song;
-          reply(look);
-        });
-      });
-    }
-    /*
-     * The saver's beat each second. No media read: that look's 4 s cache does
-     * not merge reads in flight, so at 1 s it could start duplicate luna-send
-     * children. Nor a poll: /api/home/look every 5 s starts and stops the capture.
-     */
-    if (pathname === '/api/home/look/beat') {
-      return reply({ ok: true, beat: aurorBeat.followed(homeModule.layout().look) ? aurorBeat.beat() : null,
-        beatUnavailable: aurorBeat.unavailable() });
-    }
-    if (pathname === '/api/home/jellyfin') return homeModule.jellyfin.shelf(reply);
-    if (pathname === '/api/home/jellyfin/status') return reply(homeModule.jellyfin.status());
-    if (pathname === '/api/home/search/status') return reply(homeModule.search.status());
-    // AUROR's top bar and settings (lib/auror-tv).
-    if (pathname === '/api/home/network') return aurorTv.networkStatus(reply);
-    if (pathname === '/api/home/sleep') return aurorTv.sleepStatus(reply);
-    if (pathname === '/api/home/ssh') return aurorTv.sshStatus(aurorSshReply(req, u.query, reply));
-    if (pathname === '/api/home/jellyfin/image') return homeModule.jellyfin.image(u.query || {}, res);
-    if (pathname === '/api/home/weather') return homeModule.weather(reply);
-    if (pathname === '/api/home/info') return homeModule.info(reply);
-    if (pathname === '/api/home/weather/places') {
-      return homeModule.weatherPlaces(String(u.query && u.query.q || ''), String(u.query && u.query.lang || ''), reply);
-    }
-    if (pathname === '/api/home/picture') {
-      return homePictureModule.picture(String(u.query && u.query.kind || ''), Number(u.query && u.query.port), reply,
-        String(u.query && u.query.app || ''));
-    }
-    if (pathname === '/api/home/signal') return homePictureModule.signal(Number(u.query && u.query.port), reply);
-    if (pathname === '/api/home/wallpaper') {
-      var wallpaper = homeModule.wallpaperPath(String(u.query && u.query.slot || ''), String(u.query && u.query.id || ''));
-      if (!wallpaper) return send(res, 404, JSON.stringify({ ok: false, error: 'no wallpaper uploaded' }));
-      return sendIconFile(req, res, wallpaper, function (status, error) {
-        send(res, status, JSON.stringify({ ok: false, error: error }));
-      }, 'image/jpeg');
-    }
-    if (pathname === '/api/home/photo') return sendPhoto(req, res, u);
-    if (pathname === '/api/home/gallery') return reply(homeModule.gallery.status());
-    // Immich (lib/auror-immich): what the view shows, through this server with the key added.
-    if (pathname === '/api/home/immich/status') return reply(homeModule.immich.status());
-    if (pathname === '/api/home/immich/albums') return homeModule.immich.albums(reply);
-    if (pathname === '/api/home/immich/album') return homeModule.immich.album(String(u.query && u.query.id || ''), reply);
-    if (pathname === '/api/home/immich/thumb') return homeModule.immich.thumb(u.query || {}, res);
-    // Home Assistant's panel (lib/auror-ha), through this server with the token added.
-    if (pathname === '/api/home/ha/status') return reply(aurorHa.status());
-    if (pathname === '/api/home/wake') return reply(aurorWake.status());
-    if (pathname === '/api/home/ha/states') return aurorTvOnly(req, res, pathname) || aurorHa.states(reply);
-    if (pathname === '/api/home/ha/camera') return aurorTvOnly(req, res, pathname) || aurorHa.camera(u.query || {}, res);
-    if (pathname === '/api/home/immich/memories') return homeModule.immich.memories(String(u.query && u.query.day || ''), reply);
-    // For the AUROR · Immich screen saver, which asks from the TV itself.
-    if (pathname === '/api/home/immich/saver') return homeModule.immich.saverPhotos(reply);
-    if (pathname === '/api/home/immich/video') return homeModule.immich.video(u.query || {}, req, res);
-    if (pathname === '/api/home/recents') return homeModule.recentApps.list(reply);
-    if (pathname === '/api/home/recents/image') {
-      var snapshot = homeModule.recentApps.imagePath(u.query && u.query.id);
-      if (!snapshot) return send(res, 404, JSON.stringify({ ok: false, error: 'no picture' }));
-      return sendIconFile(req, res, snapshot, function (status, error) {
-        send(res, status, JSON.stringify({ ok: false, error: error }));
-      }, /\.png$/i.test(snapshot) ? 'image/png' : 'image/jpeg', 'private, no-cache');
-    }
-    if (pathname === '/api/home/card-icon') {
-      var cardPath = homeModule.cardIconPath(u.query && u.query.name);
-      if (!cardPath) return send(res, 404, JSON.stringify({ ok: false, error: 'icon not found' }));
-      return sendIconFile(req, res, cardPath, function (status, error) {
-        send(res, status, JSON.stringify({ ok: false, error: error }));
-      }, 'image/png');
-    }
-    if (pathname === '/api/home/nav-sound') {
-      var navSound = homeModule.navSoundFile(u.query && u.query.name);
-      if (!navSound) return send(res, 404, JSON.stringify({ ok: false, error: 'no sound' }));
-      return sendIconFile(req, res, navSound.path, function (status, error) {
-        send(res, status, JSON.stringify({ ok: false, error: error }));
-      }, navSound.type, 'no-cache');
-    }
-    if (pathname === '/api/home/card-icons') {
-      return reply({ ok: true, names: homeModule.cardIconNames() });
-    }
-    if (pathname === '/api/home/icon') {
-      return homeModule.iconPath(u.query && u.query.id, function (iconPath) {
-        if (!iconPath) return send(res, 404, JSON.stringify({ ok: false, error: 'icon not found' }));
-        sendIconFile(req, res, iconPath, function (status, error) {
-          send(res, status, JSON.stringify({ ok: false, error: error }));
-        });
-      });
-    }
-  }
-  if (req.method === 'POST') {
-    if (!config.allowControl && !fromTV(req)) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    if (pathname === '/api/home/wallpapers/upload') {
-      if (!postGuard(req, res, 'image/jpeg', true)) return;
-      return homeModule.uploadWallpaper(String(u.query && u.query.slot || ''), req, function (r) {
-        if (!r.ok) return refuseUpload(req, res, r.error, r.status || 400);
-        reply(r);
-      });
-    }
-    if (pathname === '/api/home/card-icons/upload') {
-      if (!postGuard(req, res, 'image/png', true)) return;
-      return homeModule.uploadCardIcon(String(u.query && u.query.name || ''), req, function (r) {
-        if (!r.ok) return refuseUpload(req, res, r.error, r.status || 400);
-        reply(r);
-      });
-    }
-    if (pathname === '/api/home/card-icons/remove') {
-      return readJsonBody(req, res, function (body) {
-        homeModule.removeCardIcon(String(body && body.name || ''), function (r) { send(res, r.ok ? 200 : 400, JSON.stringify(r)); });
-      }, 1024);
-    }
-    if (pathname === '/api/home/nav-sound/upload') {
-      if (!postGuard(req, res, 'application/octet-stream', true)) return;
-      return homeModule.uploadNavSound(req, function (r) {
-        if (!r.ok) return refuseUpload(req, res, r.error, r.status || 400);
-        reply(r);
-      });
-    }
-    if (pathname === '/api/home/nav-sound/remove') {
-      return readJsonBody(req, res, function () { homeModule.removeNavSound(reply); }, 1024);
-    }
-    if (pathname === '/api/home/launcher/upload' && homeLauncherModule) {
-      // It runs as the TV's Home app, so it is held to what a sideloaded package is.
-      if (!sideloadVia(req)) return sideloadRefused(res);
-      if (!postGuard(req, res, 'application/octet-stream', true)) return;
-      return homeLauncherModule.upload(req, String(u.query && u.query.name || ''), function (r) {
-        if (!r.ok) return refuseUpload(req, res, r.error, r.status || 400);
-        reply(r);
-      });
-    }
-    if (pathname === '/api/home/beat') {
-      if (!postGuard(req, res, 'application/json', false)) return;
-      return readJsonBody(req, res, function (body) {
-        // The view's language, for the screen savers, which have none of their own.
-        homeModule.noteViewLang(say.langOf(req) || 'en');
-        // The hour cycle the view's clock draws, which follows the TV's setting.
-        var beatBody = homeModule.beat(body);
-        beatBody.clockHour12 = clockHour12();
-        // Which page belongs in Home's place: the page in it reloads when this changes.
-        beatBody.launcher = homeLauncherModule ? homeLauncherModule.revision() : '';
-        reply(beatBody);
-      });
-    }
-    // A launcher's values, up to its store's cap in one go rather than the usual 8 KB.
-    if (pathname === '/api/home/store' && homeLauncherModule) {
-      return readJsonBody(req, res, function (body) { homeLauncherModule.setStore(body, reply); }, homeLauncherModule.MAX_STORE + 1024);
-    }
-    if (pathname === '/api/home/wallpapers') {
-      return readJsonBody(req, res, function (body) { homeModule.setWallpapers(body, reply); }, 128 * 1024);
-    }
-    return readJsonBody(req, res, function (body) {
-      if (pathname === '/api/home/layout') return homeModule.setLayout(body, reply);
-      if (pathname === '/api/home/look') return homeModule.setLook(body, reply);
-      // AUROR's 24-hour clock switch: the TV's own setting (lib/clock), as the Advanced tab's.
-      if (pathname === '/api/home/clock') return doControl('clockHour12', !!(body && body.hour12 === true), reply);
-      // Settings' Test under Mimus on the beat. trigger() is a toggle, but no saver is up while Home is.
-      if (pathname === '/api/home/saver/test') return doControl('screensaver', null, reply);
-      if (pathname === '/api/home/jellyfin/pair') return reply(homeModule.jellyfin.pair(lanOrigin()));
-      if (pathname === '/api/home/jellyfin/forget') return homeModule.jellyfin.forget(reply);
-      // The view's AUROR screen saver switch, with its brightness and, as an option, Immich's photos.
-      if (pathname === '/api/home/screensaver') {
-        if (!screensaversModule) return reply({ ok: false, error: 'screen savers unavailable' });
-        // With photos, AUROR's with Immich's photos (assets/screensavers/auror-immich).
-        var saverMode = body && body.on === true ? (body.photos === true ? 'auror-immich' : 'auror') : 'stock';
-        return screensaversModule.setScreensaver(saverMode, body && body.bright === true ? 'bright' : 'dim', reply);
-      }
-      if (pathname === '/api/home/autoupdate') return aurorUpdate.setAuto(!!(body && body.auto === true), reply);
-      if (pathname === '/api/home/updatenow') return aurorUpdate.updateNow(reply);
-      if (pathname === '/api/home/sleep') return body && body.next === true ? aurorTv.nextSleep(reply) : aurorTv.setSleep(body && body.minutes, reply);
-      if (pathname === '/api/home/poweroff') return aurorTv.powerOff(reply);
-      if (pathname === '/api/home/ssh') return aurorSshSwitch(req, res, u, pathname, body, reply);
-      if (pathname === '/api/home/start-layout') return homeModule.setHideLgHomeAtStart(body, reply);
-      // Glasshouse Bar leaves LG's Home its place, so it is switched off. On
-      // takeover TVs, enable Glasshouse Home first so the Home key is not
-      // briefly handed back to LG's Home before takeover mounts it.
-      if (pathname === '/api/home/enable') {
-        if (!homebarModule || !homebarModule.enabled()) return homeModule.enable(reply);
-        if (typeof homeModule.isStandalone === 'function' && !homeModule.isStandalone()) {
-          return homeModule.enable(function (r) {
-            if (!r.ok) return reply(r);
-            homebarModule.disable(function (br) {
-              if (!br.ok) return homeModule.disable(function () { reply(br); });
-              reply(r);
-            });
-          });
-        }
-        return homebarModule.disable(function (r) { if (!r.ok) return reply(r); homeModule.enable(reply); });
-      }
-      if (pathname === '/api/home/bar' && homebarModule) {
-        return body && body.on ? homebarModule.enable(reply) : homebarModule.disable(reply);
-      }
-      if (pathname === '/api/home/disable') return homeModule.disable(reply);
-      if (pathname === '/api/home/open') return homeModule.open(body, reply);
-      if (pathname === '/api/home/idle-saver') return homeModule.startIdleSaver(reply);
-      if (pathname === '/api/home/launcher' && homeLauncherModule) {
-        if (typeof body.address === 'string') return homeLauncherModule.setAddress(body.address, reply);
-        if (typeof body.remove === 'string') return homeLauncherModule.remove(body.remove, reply);
-        if (typeof body.choose === 'string' || body.choose === false) return homeLauncherModule.choose(body.choose, reply);
-        return reply({ ok: false, error: 'address, remove or choose expected' });
-      }
-      if (pathname === '/api/home/search') return homeModule.search.find(body && body.query, reply);
-      if (pathname === '/api/home/search/open') return homeModule.search.open(body, reply);
-      if (pathname === '/api/home/search/pair') return reply(homeModule.search.pair(lanOrigin()));
-      if (pathname === '/api/home/search/forget') return homeModule.search.forget(reply);
-      if (pathname === '/api/home/gallery') {
-        var galleryNow = homeModule.gallery.setSettings(body);
-        if (galleryNow.ok) galleryNow.wallpapers = homeModule.viewWallpapers();
-        return reply(galleryNow);
-      }
-      if (pathname === '/api/home/gallery/pair') return reply(homeModule.gallery.pair(lanOrigin()));
-      if (pathname === '/api/home/immich/pair') return reply(homeModule.immich.pair(lanOrigin()));
-      if (pathname === '/api/home/ha/pair') return reply(aurorHa.pair(lanOrigin()));
-      if (pathname === '/api/home/ha/forget') return aurorHa.forget(reply);
-      if (pathname === '/api/home/ha/act') return aurorTvOnly(req, res, pathname) || aurorHa.act(body, reply);
-      if (pathname === '/api/home/ha/dashboard') return aurorHa.openDashboard(reply);
-      // The computer Steam Link wakes (lib/auror-wake).
-      if (pathname === '/api/home/wake') return aurorWake.save(body, reply);
-      if (pathname === '/api/home/wake/find') return aurorWake.find(body && body.ip, reply);
-      if (pathname === '/api/home/wake/send') return aurorWake.wake(reply);
-      if (pathname === '/api/home/immich/forget') return homeModule.immich.forget(reply);
-      if (pathname === '/api/home/immich/saver') return homeModule.immich.setSaverAlbum(body && body.album !== undefined ? body.album : null, reply);
-      if (pathname === '/api/home/recents') {
-        var recentApps = homeModule.recentApps, recentId = body && typeof body.id === 'string' ? body.id : '';
-        if (body && body.action === 'open') return recentApps.open(recentId, reply);
-        if (body && body.action === 'close') return recentApps.close(recentId, reply);
-        if (body && body.action === 'closeAll') return recentApps.closeAll(reply);
-        return reply({ ok: false, error: 'action must be open, close or closeAll' });
-      }
-      send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
-    });
-  }
-  send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
+// The stream itself is lib/routes-home's, which opens it.
+function homeWheel(step) {
+  if (barPressModule && barPressModule.anyShown()) return;
+  if (homeModule.wheelActive()) routesHome.sendWheel(step);
 }
 
-/*
- * The phone's page for linking Jellyfin, and what it sends. Only with a live
- * code from the TV's settings; the details are tried before they are kept.
- */
-function handleJellyfinPhone(req, res, u, pathname) {
-  var jf = homeModule.jellyfin;
-  if (pathname === '/jellyfin' && req.method === 'GET') {
-    var page = assetPath('jellyfin-phone.html');
-    if (!page) return send(res, 404, 'page missing', 'text/plain');
-    return fs.readFile(page, function (err, buf) {
-      if (err) return send(res, 500, 'could not read the page', 'text/plain');
-      send(res, 200, buf, 'text/html; charset=utf-8');
-    });
-  }
-  if (pathname === '/jellyfin/link' && req.method === 'POST') {
-    return readJsonBody(req, res, function (body) {
-      jf.link(body, function (r) { send(res, r.ok || r.needUser ? 200 : 400, JSON.stringify(r)); });
-    });
-  }
-  send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
-}
-
-// One of AUROR's photos (lib/auror-gallery), or with thumb, its small copy.
-function sendPhoto(req, res, u) {
-  var q = u.query || {};
-  var photo = homeModule.gallery.file(String(q.id || ''), q.thumb === '1');
-  if (!photo) return send(res, 404, JSON.stringify({ ok: false, error: 'no such photo' }));
-  sendIconFile(req, res, photo, function (status, error) {
-    send(res, status, JSON.stringify({ ok: false, error: error }));
-  }, 'image/jpeg');
-}
-
-/*
- * The page for AUROR's photos, from a phone or computer: the code in the
- * QR code of Home's settings stands in for the token, as for TMDB's key.
- */
-function handlePhotosPhone(req, res, u, pathname) {
-  var gallery = homeModule.gallery, q = u.query || {};
-  var answer = function (r) { send(res, r.ok ? 200 : (r.status || 400), JSON.stringify(r)); };
-  if (pathname === '/photos' && req.method === 'GET') {
-    var page = assetPath('gallery-phone.html');
-    if (!page) return send(res, 404, 'page missing', 'text/plain');
-    return fs.readFile(page, function (err, buf) {
-      if (err) return send(res, 500, 'could not read the page', 'text/plain');
-      send(res, 200, buf, 'text/html; charset=utf-8');
-    });
-  }
-  if (!gallery.codeValid(String(q.c || ''))) {
-    return send(res, 403, JSON.stringify({ ok: false, expired: true,
-      error: msg('srv.auror.photoExpired', 'This link has expired. Open Backgrounds in the TV\'s Home settings for a new one.') }));
-  }
-  if (pathname === '/photos/list' && req.method === 'GET') return answer(gallery.status());
-  if (pathname === '/photos/thumb' && req.method === 'GET') return sendPhoto(req, res, { query: { id: q.id, thumb: '1' } });
-  if (pathname === '/photos/upload' && req.method === 'POST') {
-    if (!postGuard(req, res, 'image/jpeg', true)) return;
-    return gallery.upload(req, String(q.kind || ''), String(q.id || ''), function (r) {
-      // Too big is cut off; full or busy is said once the body is in, so the phone reads it, not a lost connection.
-      if (!r.ok && (r.status === 413 || r.status === 411)) return refuseUpload(req, res, r.error, r.status);
-      if (r.ok || req.complete) return answer(r);
-      req.on('end', function () { answer(r); });
-      req.resume();
-    });
-  }
-  if (/^\/photos\/(remove|use|settings)$/.test(pathname) && req.method === 'POST') {
-    return readJsonBody(req, res, function (body) {
-      if (pathname === '/photos/remove') return answer(gallery.remove(body.id));
-      if (pathname === '/photos/use') return answer(gallery.setSettings({ mode: 'one', photo: body.id }));
-      answer(gallery.setSettings({ mode: body.mode, every: body.every }));
-    });
-  }
-  send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
-}
-
-// The phone's page for Home Assistant's address and token, and the entities for the TV (lib/auror-ha).
-function handleHaPhone(req, res, u, pathname) {
-  var answer = function (r) { send(res, r.ok ? 200 : (r.expired ? 403 : 400), JSON.stringify(r)); };
-  if (pathname === '/ha' && req.method === 'GET') {
-    var page = assetPath('ha-phone.html');
-    if (!page) return send(res, 404, 'page missing', 'text/plain');
-    return fs.readFile(page, function (err, buf) {
-      if (err) return send(res, 500, 'could not read the page', 'text/plain');
-      send(res, 200, buf, 'text/html; charset=utf-8');
-    });
-  }
-  if (pathname === '/ha/entities' && req.method === 'GET') return aurorHa.entities(String((u.query && u.query.c) || ''), answer);
-  if ((pathname === '/ha/link' || pathname === '/ha/choose') && req.method === 'POST') {
-    return readJsonBody(req, res, function (body) {
-      if (pathname === '/ha/link') return aurorHa.link(body, answer);
-      aurorHa.choose(body, answer);
-    });
-  }
-  send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
-}
-
-// The phone's page for Immich's address and key (lib/auror-immich), as for Jellyfin.
-function handleImmichPhone(req, res, pathname) {
-  if (pathname === '/immich' && req.method === 'GET') {
-    var page = assetPath('immich-phone.html');
-    if (!page) return send(res, 404, 'page missing', 'text/plain');
-    return fs.readFile(page, function (err, buf) {
-      if (err) return send(res, 500, 'could not read the page', 'text/plain');
-      send(res, 200, buf, 'text/html; charset=utf-8');
-    });
-  }
-  if (pathname === '/immich/link' && req.method === 'POST') {
-    return readJsonBody(req, res, function (body) {
-      homeModule.immich.link(body, function (r) { send(res, r.ok ? 200 : 400, JSON.stringify(r)); });
-    });
-  }
-  send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
-}
-
-// The phone's page for TMDB's key, for AUROR's search (lib/auror-search), as for Jellyfin.
-function handleTmdbPhone(req, res, pathname) {
-  if (pathname === '/tmdb' && req.method === 'GET') {
-    var page = assetPath('search-phone.html');
-    if (!page) return send(res, 404, 'page missing', 'text/plain');
-    return fs.readFile(page, function (err, buf) {
-      if (err) return send(res, 500, 'could not read the page', 'text/plain');
-      send(res, 200, buf, 'text/html; charset=utf-8');
-    });
-  }
-  if (pathname === '/tmdb/link' && req.method === 'POST') {
-    return readJsonBody(req, res, function (body) {
-      homeModule.search.link(body, function (r) { send(res, r.ok ? 200 : 400, JSON.stringify(r)); });
-    });
-  }
-  send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
-}
 
 /*
  * A file a worker checked, piped unread: a logo (its type from its first
  * bytes) or a guide shard. Never cached by a shared cache: a logo names the
  * owner's provider.
  */
-function pipeIptvFile(req, res, file, type) {
-  fs.stat(file, function (err, st) {
-    if (err || !st.isFile()) return send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
-    function go(contentType) {
-      res.writeHead(200, { 'Content-Type': contentType, 'Content-Length': st.size, 'Cache-Control': 'private, max-age=3600' });
-      if (req.method === 'HEAD') return res.end();
-      var stream = fs.createReadStream(file);
-      stream.on('error', function () { res.end(); });
-      stream.pipe(res);
-    }
-    if (type) return go(type);
-    fs.open(file, 'r', function (e, fd) {
-      if (e) return send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
-      var head = allocBuffer(12);
-      fs.read(fd, head, 0, 12, 0, function () {
-        fs.close(fd, function () {});
-        var t = head[0] === 0x89 && head[1] === 0x50 ? 'image/png' : head[0] === 0xff && head[1] === 0xd8 ? 'image/jpeg'
-          : head.toString('ascii', 8, 12) === 'WEBP' ? 'image/webp' : null;
-        if (!t) return send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
-        go(t);
-      });
-    });
-  });
-}
 
 /*
- * Internet TV (lib/iptv). Nothing here carries a playlist's URL, user name
+ * A file with byte ranges, as a player seeking in a recording asks for it.
+ * One range, as players send; anything else is the whole file.
+ */
+
+/*
+ * IPTV (lib/iptv). Nothing here carries a playlist's URL, user name
  * or password back, except the play URL, which only the TV itself is given:
  * Home plays it in its own <video>.
  */
-function handleIptvRoute(req, res, u, pathname) {
-  function reply(r) { send(res, r && r.ok === false ? 400 : 200, JSON.stringify(r)); }
-  var qs = u.query || {};
-  if (req.method === 'GET' || req.method === 'HEAD') {
-    if (pathname === '/api/iptv/playlists') {
-      var st = iptvModule.status();
-      // Whether this page may change anything: the POSTs below say the same.
-      st.writable = !!(config.allowControl || fromTV(req));
-      return reply(st);
-    }
-    if (pathname === '/api/iptv/groups') return iptvModule.groups(String(qs.pl || ''), reply);
-    if (pathname === '/api/iptv/browse') {
-      return iptvModule.browse(String(qs.pl || ''), qs.group === undefined ? null : String(qs.group), +qs.page || 0, reply, +qs.size || 0);
-    }
-    if (pathname === '/api/iptv/lineup') return reply(iptvModule.lineup());
-    if (pathname === '/api/iptv/search') return iptvModule.search(String(qs.pl || ''), String(qs.q || ''), String(qs.group || ''), reply);
-    if (pathname === '/api/iptv/guide') {
-      var nn = iptvModule.nowNext();
-      return reply({ ok: true, guide: nn.guide, nextChange: nn.nextChange });
-    }
-    if (pathname === '/api/iptv/logo') {
-      var logo = iptvModule.logoPath(String(qs.pl || ''), String(qs.id || ''));
-      if (!logo) return send(res, 404, JSON.stringify({ ok: false, error: 'no logo' }));
-      return pipeIptvFile(req, res, logo, null);
-    }
-    if (pathname === '/api/iptv/schedule') {
-      var shard = iptvModule.schedulePath(String(qs.pl || ''), String(qs.key || ''), String(qs.day || ''));
-      if (!shard) return send(res, 404, JSON.stringify({ ok: false, error: 'no schedule' }));
-      return pipeIptvFile(req, res, shard, 'application/json');
-    }
-    if (pathname === '/api/iptv/stream') {
-      // The play URL carries the login on Xtream: for the TV's own Home only.
-      if (!fromTV(req)) return send(res, 403, JSON.stringify({ ok: false, error: 'forbidden' }));
-      // full=1: the full-screen player, which may play a recording it can pause (lib/iptv-timeshift);
-      // as=hls or ts: the channel's other kind of stream, for this play only.
-      return iptvModule.playUrl(String(qs.pl || ''), String(qs.key || ''), qs.full === '1', function (stream) {
-        if (!stream) return send(res, 404, JSON.stringify({ ok: false, error: 'no-stream' }));
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify({ ok: true, url: stream.url, format: stream.format, account: stream.account, maxConnections: stream.maxConnections,
-          switchable: stream.switchable, timeshift: stream.timeshift === true, relay: stream.relay || null }));
-      }, qs.as === 'hls' || qs.as === 'ts' ? qs.as : '');
-    }
-    if (pathname === '/api/iptv/relay') {
-      // A channel's stream, with a tuner's login or for Home's own player: for the TV's own Home only, like the play link.
-      if (!fromTV(req)) return send(res, 403, JSON.stringify({ ok: false, error: 'forbidden' }));
-      return iptvModule.relay(String(qs.pl || ''), String(qs.key || ''), req, res, qs.as === 'hls' || qs.as === 'ts' ? qs.as : '');
-    }
-    if (pathname === '/api/iptv/timeshift') {
-      if (qs.pl === undefined) return iptvModule.timeshiftStatus(reply);
-      var ts = iptvModule.timeshiftStats(String(qs.pl || ''), String(qs.key || ''));
-      return reply(ts ? { ok: true, behind: ts.behind, capacity: ts.capacity, kept: ts.kept } : { ok: true, behind: null, capacity: null, kept: null });
-    }
-  }
-  if (req.method === 'POST') {
-    if (!config.allowControl && !fromTV(req)) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    // A lineup edit can name up to 2,000 channels with their names and groups.
-    return readJsonBody(req, res, function (body) {
-      if (pathname === '/api/iptv/playlists') return iptvModule.playlistsAction(body, reply);
-      if (pathname === '/api/iptv/selection') return iptvModule.setSelection(body, reply);
-      if (pathname === '/api/iptv/lineup') return iptvModule.setLineup(body, reply);
-      if (pathname === '/api/iptv/lease') return reply(iptvModule.lease(body && body.on === true, body && body.full === true, body && body.open === true));
-      if (pathname === '/api/iptv/event') return reply(iptvModule.streamEvent(body));
-      if (pathname === '/api/iptv/output') return reply(iptvModule.setOutput(body));
-      if (pathname === '/api/iptv/timeshift') return reply(iptvModule.setTimeshift(body));
-      if (pathname === '/api/iptv/check') return iptvModule.checkStream(String(body && body.pl || ''), String(body && body.key || ''), reply);
-      send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
-    }, pathname === '/api/iptv/lineup' ? 524288 : 8192);
-  }
-  send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
-}
 
 // An asset's gzipped copy, or null where it is no smaller. On this thread
 // rather than zlib's worker pool: see loadUI.
@@ -2139,11 +1633,9 @@ function barAsks(u, res) {
   return locale;
 }
 
-function handleRequest(req, res) {
-  var u = parseUrl(req.url);
-  var pathname = u.pathname;
-  /** @type {any} */ (res).glasshouseLang = say.langOf(req);
+var NOT_HANDLED = {};
 
+function handleStaticRoute(req, res, u, pathname) {
   if (pathname === '/' || pathname === '/index.html') {
     if (UI_HTML || UI_HTML_GZ) {
       var gzip = !!UI_HTML_GZ && acceptsGzip(req.headers && req.headers['accept-encoding']);
@@ -2154,6 +1646,12 @@ function handleRequest(req, res) {
         'ETag': UI_ETAG,
         'Vary': 'Accept-Encoding'
       };
+      // Set a cookie when ?k= carries the token, so standalone/PWA contexts
+      // that do not share localStorage still authenticate on later visits.
+      var qk = u.query && u.query.k;
+      if (qk && config.token && tokenMatches(qk)) {
+        uiHeaders['Set-Cookie'] = 'tvweb_k=' + encodeURIComponent(qk) + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000';
+      }
       if (req.headers['if-none-match'] === UI_ETAG) {
         res.writeHead(304, uiHeaders);
         return res.end();
@@ -2175,10 +1673,11 @@ function handleRequest(req, res) {
   /*
    * webOS 4's Home app is installed once and opens this page, as the copy in
    * LG's Home's place does, so a custom launcher in Glasshouse Home's place
-   * is chosen here.
+   * is chosen here. Not for the Glasshouse IPTV app (mode=iptv), which opens
+   * this page for IPTV alone, and is used just when a launcher is chosen.
    */
   if (pathname === '/assets/home.html' && homeLauncherModule && homeLauncherModule.chosen() &&
-      homeModule && homeModule.enabled()) {
+      homeModule && homeModule.enabled() && !(u.query && u.query.mode === 'iptv')) {
     res.writeHead(302, { 'Location': '/home/launcher/', 'Cache-Control': 'no-store' });
     return res.end();
   }
@@ -2224,6 +1723,12 @@ function handleRequest(req, res) {
     if (!nsHit) return send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
     var nsExt = path.extname(nsHit.file).toLowerCase();
     var nsHeaders = { 'Content-Type': MIME[nsExt] || 'application/octet-stream', 'Cache-Control': 'no-store' };
+    // One of Glasshouse's screen savers, changed as it is sent (lib/nosignal saverQml).
+    if (typeof nsHit.text === 'string') {
+      nsHeaders['Content-Length'] = Buffer.byteLength(nsHit.text, 'utf8');
+      res.writeHead(200, nsHeaders);
+      return req.method === 'HEAD' ? res.end() : res.end(nsHit.text, 'utf8');
+    }
     return fs.stat(nsHit.file, function (nsErr, nsSt) {
       if (nsErr) return send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
       nsHeaders['Content-Length'] = nsSt.size;
@@ -2238,6 +1743,7 @@ function handleRequest(req, res) {
     if (!file) return send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
     var ext = path.extname(file).toLowerCase();
     var mime = MIME[ext] || 'application/octet-stream';
+    var playlistAsset = ext === '.m3u' || ext === '.m3u8';
     // Node 0.10 has no gzipSync, and there nothing is compressed or varies.
     var compressible = (ext === '.html' || ext === '.css' || ext === '.js' || ext === '.json' || ext === '.svg') &&
       typeof zlib.gzipSync === 'function';
@@ -2246,10 +1752,14 @@ function handleRequest(req, res) {
     // longer has, or miss text it now does.
     // So is the script a custom launcher is given: a launcher written for a
     // newer one calls what an older copy lacks, and the playlist order Home calls.
-    var fresh = ext === '.html' || ext === '.json' || /(^|\/)(i18n|home-kit|video-order)\.js$/.test(file);
+    // So are IPTV's files, which Home hands its own functions to as it loads them,
+    // and the entity card Home and the Home Assistant bar build from their own:
+    // held a day, an older card met a newer page and its sliders took half the card.
+    var fresh = playlistAsset || ext === '.html' || ext === '.json' ||
+      /(^|\/)(i18n|home-kit|video-order|home-iptv|home-iptv-ui|iptv-names|iptv-finder|dashboard-iptv|ha-card|switcher)\.js$|(^|\/)(home-iptv|iptv-finder|ha-card|switcher)\.css$/.test(file);
     var cacheHdr = fresh ? 'no-cache' : 'public, max-age=86400';
     var respondWithEntry = function (entry) {
-      var etag = '"' + (displayVersionStr || '1') + '-' + entry.raw.length.toString(16) + '"';
+      var etag = entry.etag || '"' + (displayVersionStr || '1') + '-' + entry.raw.length.toString(16) + '"';
       var assetHeaders = { 'ETag': etag, 'Cache-Control': cacheHdr };
       // Packaged TV overlay apps (file://) load bundled fonts over loopback.
       if (ext === '.ttf' && fromTV(req)) assetHeaders['Access-Control-Allow-Origin'] = '*';
@@ -2275,15 +1785,18 @@ function handleRequest(req, res) {
       res.writeHead(200, assetHeaders);
       res.end(outBuf);
     };
-    if (ASSET_CACHE[file]) {
+    if (!playlistAsset && ASSET_CACHE[file]) {
       return respondWithEntry(ASSET_CACHE[file]);
     }
     return fs.readFile(file, function (e, buf) {
       if (e) return send(res, 500, JSON.stringify({ ok: false, error: 'read failed' }));
       // gz: undefined until a request from the network wants it, then the
       // compressed copy, or null where gzip saves nothing.
-      var entry = { raw: buf, gz: undefined };
-      ASSET_CACHE[file] = entry;
+      // A local playlist may change without a release or a server restart.
+      // Its length alone cannot distinguish replacement stream addresses.
+      var entry = { raw: buf, gz: undefined,
+        etag: playlistAsset ? '"' + crypto.createHash('sha256').update(buf).digest('hex') + '"' : null };
+      if (!playlistAsset) ASSET_CACHE[file] = entry;
       respondWithEntry(entry);
     });
   }
@@ -2295,15 +1808,37 @@ function handleRequest(req, res) {
     }));
   }
 
-  // Jellyfin, TMDB, Immich, Home Assistant and AUROR's photos from a phone: the one-time code in the TV's QR code stands in for the token.
-  if ((pathname === '/jellyfin' || pathname === '/jellyfin/link') && homeModule) return handleJellyfinPhone(req, res, u, pathname);
-  if ((pathname === '/tmdb' || pathname === '/tmdb/link') && homeModule) return handleTmdbPhone(req, res, pathname);
-  if ((pathname === '/photos' || pathname.indexOf('/photos/') === 0) && homeModule) return handlePhotosPhone(req, res, u, pathname);
-  if ((pathname === '/immich' || pathname === '/immich/link') && homeModule) return handleImmichPhone(req, res, pathname);
-  if (pathname === '/ha' || pathname.indexOf('/ha/') === 0) return handleHaPhone(req, res, u, pathname);
+  return NOT_HANDLED;
+}
+
+
+
+
+
+
+
+function handleRequest(req, res) {
+  var u = parseUrl(req.url);
+  var pathname = u.pathname;
+  var readOnly = false;
+  /** @type {any} */ (res).glasshouseLang = say.langOf(req);
+
+  if (handleStaticRoute(req, res, u, pathname) !== NOT_HANDLED) return;
+
+  // AUROR's phone pages (lib/routes-auror): the one-time code in the TV's QR code stands in for the token.
+  if (routesAuror.handlePhoneRoute(req, res, u, pathname)) return;
 
   if (pathname.indexOf('/api/') === 0 && !authed(u.query, req)) {
-    return send(res, 401, JSON.stringify({ ok: false, error: 'bad or missing token' }));
+    if (!readAuthed(u.query, req)) {
+      return send(res, 401, JSON.stringify({ ok: false, error: 'bad or missing token' }));
+    }
+    if ((req.method !== 'GET' && req.method !== 'HEAD') ||
+        !Object.prototype.hasOwnProperty.call(READ_ROUTES, pathname)) {
+      return send(res, 403, JSON.stringify({ ok: false, error: 'read-only token' }));
+    }
+    readOnly = true;
+    // The read token never sees unredacted logs.
+    if (pathname === '/api/logs' || pathname === '/api/logs/power-timeouts') u.query.redact = '1';
   }
 
   if (pathname === '/api/caps') {
@@ -2339,1326 +1874,22 @@ function handleRequest(req, res) {
     });
   }
 
-  if (pathname === '/api/audio/soundbar') return handleSoundbar(req, res);
-  if (pathname === '/api/audio/soundbar/events') return soundbarEvents(req, res);
+  if (routesMedia.handleAudioAndMediaRoute(req, res, u, pathname, readOnly) !== NOT_HANDLED) return;
+  if (routesHa.handleHaAndBarsRoute(req, res, u, pathname) !== NOT_HANDLED) return;
+  if (routesSystem.handleDiagnosticsAndSetupRoute(req, res, u, pathname) !== NOT_HANDLED) return;
+  if (routesMedia.handlePictureAndPrivacyRoute(req, res, u, pathname) !== NOT_HANDLED) return;
 
-  if (pathname === '/api/audio' && audioModule) {
-    if (req.method === 'GET') {
-      return audioModule.status(function (r) {
-        r.writable = !!config.allowControl;
-        if (u.query.with !== 'settings') return send(res, 200, JSON.stringify(r));
-        // The Audio tabs show LG's sound settings beside the readings.
-        lgSettingsModule.collect(['sound', 'hdmi'], function (ls) {
-          r.lgSettings = ls.rows;
-          r.inputs = telemetryModule.inputNameMap;
-          send(res, 200, JSON.stringify(r));
-        });
-      });
-    }
-    if (req.method !== 'POST') return send(res, 405, JSON.stringify({ ok: false, error: 'method not allowed' }));
-    if (!config.allowControl) return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    if (!hostAllowed(req)) return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.audio.hostRefused', 'Use the TV address to change the DTS override.') }));
-    return readJsonBody(req, res, function (body) {
-      audioModule.setOverride(body.enabled, function (r) { send(res, r.ok ? 200 : 400, JSON.stringify(r)); });
-    });
-  }
+  if (isInstallRoute(pathname)) return routesHome.handleInstallRoute(req, res, u, pathname);
 
-  // Paired Bluetooth audio devices: read when the Audio tab opens or is
-  // refreshed, and connected or disconnected on request. Never polled.
-  if (pathname === '/api/audio/bluetooth') {
-    if (!btAudioModule) return send(res, 503, JSON.stringify({ ok: false, error: 'bluetooth audio module unavailable' }));
-    if (req.method === 'GET') {
-      return btAudioModule.list(function (r) {
-        r.writable = !!config.allowControl;
-        send(res, r.ok ? 200 : 502, JSON.stringify(r));
-      });
-    }
-    if (req.method === 'POST') {
-      if (!config.allowControl) {
-        return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-      }
-      return readJsonBody(req, res, function (body) {
-        btAudioModule.act(body.action, body.address, function (status, r) {
-          send(res, status, JSON.stringify(r));
-        });
-      });
-    }
-    return send(res, 405, JSON.stringify({ ok: false, error: 'method not allowed' }));
-  }
-
-  // The Inputs tab: the No Signal screen and where the input bar stands.
-  if (pathname === '/api/inputs') {
-    return send(res, 200, JSON.stringify({
-      ok: true,
-      writable: !!config.allowControl,
-      noSignal: nosignal.status(),
-      inputBar: inputBarModule ? inputBarModule.summary() : null,
-      inputBanner: inputBannerModule ? inputBannerModule.summary() : null
-    }));
-  }
-
-  /* The News screen saver's headlines, from the feeds on the Home tab, with
-     its note worded in the TV's menu language. */
-  if (pathname === '/api/news' && req.method === 'GET') {
-    if (!authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorised' }));
-    if (!newsModule || !homeModule) return send(res, 503, JSON.stringify({ ok: false, error: 'news is not available' }));
-    var newsLocale = clockModule && clockModule.qtLocale ? clockModule.qtLocale() : '';
-    var newsLang = newsLocale ? say.langOfLocale(newsLocale) : res.glasshouseLang;
-    var newsFeedList = homeModule.newsFeeds();
-    return newsModule.headlines(newsFeedList, function (r) {
-      /** @type {any} */ (r).speed = homeModule.newsSpeed();
-      /** @type {any} */ (r).flipMs = homeModule.newsFlipMs();
-      /** @type {any} */ (r).note = r.items.length ? ''
-        : !newsFeedList.length ? msg('home.news.noFeeds', 'Add news feeds on the Screensaver tab')
-        : msg('home.news.none', 'No headlines yet');
-      /** @type {any} */ (res).glasshouseLang = newsLang;
-      send(res, 200, JSON.stringify(r));
-    });
-  }
-
-  // Each news feed's state for the dashboard: read now if it is due.
-  if (pathname === '/api/news/status' && req.method === 'GET') {
-    if (!authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorised' }));
-    if (!newsModule || !homeModule) return send(res, 503, JSON.stringify({ ok: false, error: 'news is not available' }));
-    return newsModule.status(homeModule.newsFeeds(), function (list) {
-      send(res, 200, JSON.stringify({ ok: true, feeds: list }));
-    });
-  }
-
-  // For a screen saver that plays video: whether an app holds the decoder (#1599).
-  if (pathname === '/api/screensaver/video-busy' && req.method === 'GET') {
-    if (!authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorised' }));
-    return screensaversModule.videoBusy(function (r) { send(res, 200, JSON.stringify(r)); });
-  }
-
-  /* The Art screen saver's pictures (lib/art). next is what the screen saver
-     asks for each picture; image serves one, the owner's or one fetched. */
-  // Whether Next or Previous was asked for, polled by the views on screen.
-  if (pathname === '/api/art/command' && req.method === 'GET') {
-    return send(res, 200, JSON.stringify(artModule.poll(String(u.query && u.query.view || ''))));
-  }
-  if (pathname === '/api/art/next' && req.method === 'GET') {
-    var artDir = String(u.query && u.query.dir || '');
-    return artModule.next(function (r) {
-      if (r.ok) {
-        r.image = '/api/art/image?id=' + encodeURIComponent(r.id) + (config.token ? '&k=' + encodeURIComponent(config.token) : '');
-      }
-      send(res, 200, JSON.stringify(r));
-    }, artDir === 'prev' ? 'prev' : 'next');
-  }
-  if (pathname === '/api/art/image' && req.method === 'GET') {
-    var artFile = artModule.image(String(u.query && u.query.id || ''));
-    if (!artFile) return send(res, 404, JSON.stringify({ ok: false, error: 'no such picture' }));
-    return sendIconFile(req, res, artFile, function (status, error) {
-      send(res, status, JSON.stringify({ ok: false, error: error }));
-    }, 'image/jpeg');
-  }
-  // Media servers on the network, and one's folders, to add one to Art.
-  if (pathname === '/api/art/servers' && req.method === 'GET') {
-    return artModule.findServers(function (r) { send(res, 200, JSON.stringify(r)); });
-  }
-  if (pathname === '/api/art/browse' && req.method === 'GET') {
-    return artModule.browseFolder(String(u.query && u.query.udn || ''), String(u.query && u.query.id || '0'), function (r) {
-      send(res, r.ok ? 200 : 400, JSON.stringify(r));
-    });
-  }
-  if (pathname === '/api/art' && req.method === 'GET') {
-    var artStatus = artModule.status();
-    artStatus.writable = !!config.allowControl || fromTV(req);
-    return send(res, 200, JSON.stringify(artStatus));
-  }
-  if ((pathname === '/api/art' || pathname === '/api/art/upload') && req.method === 'POST') {
-    if (!config.allowControl && !fromTV(req)) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    if (pathname === '/api/art/upload') {
-      if (!postGuard(req, res, 'image/jpeg', true)) return;
-      return artModule.upload(req, function (r) {
-        if (!r.ok) return refuseUpload(req, res, r.error, r.status || 400);
-        send(res, 200, JSON.stringify(r));
-      });
-    }
-    return readJsonBody(req, res, function (body) {
-      function done(r) { send(res, r && r.ok === false ? 400 : 200, JSON.stringify(r)); }
-      if (body && body.removeAll === true) return artModule.remove(undefined, done);
-      if (body && body.addFolder && typeof body.addFolder === 'object') {
-        return artModule.addFolder(String(body.addFolder.udn || ''), String(body.addFolder.id || ''), String(body.addFolder.title || ''), done);
-      }
-      if (body && typeof body.removeFolder === 'string') return artModule.removeFolder(body.removeFolder, done);
-      if (body && typeof body.go === 'string') return artModule.go(body.go, done);
-      if (body && typeof body.remove === 'string') return artModule.remove(body.remove, done);
-      artModule.save(body && body.settings, done);
-    }, 4096);
-  }
-
-  if (pathname === '/api/screensaver') {
-    var ssList = screensaversModule.screensaverList();
-    ssList.noSignal = nosignal.status();
-    return send(res, 200, JSON.stringify(ssList));
-  }
-
-  if (pathname === '/api/community' && req.method === 'GET' && catalogModule) {
-    if (!authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorised' }));
-    return catalogModule.list({
-      kind: u.query && u.query.kind,
-      refresh: u.query && u.query.refresh === '1',
-      sideloadVia: sideloadVia(req)
-    }, function (r) {
-      send(res, r.ok ? 200 : 500, JSON.stringify(r));
-    });
-  }
-  if ((pathname === '/api/community/install' || pathname === '/api/community/remove') && catalogModule) {
-    if (!postGuard(req, res, 'application/json', true)) return;
-    return readJsonBody(req, res, function (body) {
-      var kind = body && body.kind;
-      if (pathname === '/api/community/install') {
-        if (body && typeof body.url === 'string' && body.url.trim()) {
-          if (!sideloadVia(req)) return sideloadRefused(res);
-          return catalogModule.installFromUrl(kind, body.url, function (r) {
-            send(res, r.ok ? 200 : 400, JSON.stringify(r));
-          });
-        }
-        return catalogModule.installFromCatalog(kind, body && body.id, function (r) {
-          send(res, r.ok ? 200 : 400, JSON.stringify(r));
-        });
-      }
-      return catalogModule.remove(kind, body && body.id, function (r) {
-        send(res, r.ok ? 200 : 400, JSON.stringify(r));
-      });
-    }, 4096);
-  }
-
-  /* Everything the staged screen saver declared, in one answer. The saver is
-     handed this one address instead of a URL per value, so a saver with eight
-     readings makes one request. Only what that saver declared is served, and
-     the client never names an entity. */
-  if (pathname === '/api/homeassistant' && req.method === 'GET') {
-    if (!authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorised' }));
-    if (!haEntityModule) return send(res, 503, JSON.stringify({ ok: false, error: 'Home Assistant is not configured' }));
-    var haDeclared = screensaversModule ? screensaversModule.screensaverEntities() : null;
-    var haNames = [];
-    for (var haKey in haDeclared) {
-      if (!Object.prototype.hasOwnProperty.call(haDeclared, haKey)) continue;
-      if (haDeclared[haKey]) haNames.push(haKey);
-    }
-    if (!haNames.length) {
-      return send(res, 200, JSON.stringify({ ok: true, entities: {} }));
-    }
-    if (!haEntityModule.configured()) {
-      return send(res, 200, JSON.stringify({ ok: false, configured: false, entities: {} }));
-    }
-
-    var haIds = [];
-    var haByName = {};
-    for (var hn = 0; hn < haNames.length; hn++) {
-      var haName = haNames[hn];
-      var haId = haDeclared[haName];
-      haByName[haName] = haId;
-      if (haIds.indexOf(haId) === -1) haIds.push(haId);
-    }
-
-    return haEntityModule.readMany(haIds, function (r) {
-      var haEntities = {};
-      var haErrors = {};
-      for (var i = 0; i < haNames.length; i++) {
-        var name = haNames[i];
-        var id = haByName[name];
-        if (r.entities && r.entities[id]) {
-          haEntities[name] = {
-            id: id,
-            state: r.entities[id].state,
-            attributes: r.entities[id].attributes,
-            updated: r.entities[id].updated,
-            label: screensaversModule.screensaverEntityLabel(id) || undefined
-          };
-        } else {
-          haErrors[name] = (r.errors && r.errors[id]) || 'no answer from Home Assistant';
-        }
-      }
-      send(res, 200, JSON.stringify({
-        ok: true,
-        entities: haEntities,
-        errors: Object.keys(haErrors).length ? haErrors : undefined
-      }));
-    });
-  }
-
-  /* A screen saver's own Home Assistant readings. The saver's saver.json names
-     the entities it draws and the server hands it one address per name; this
-     serves those and nothing else while that saver is on the TV, so a QML file
-     on the TV cannot ask for anything it did not declare. */
-  if (pathname.indexOf('/api/entity/') === 0) {
-    if (!authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorised' }));
-    if (!haEntityModule) {
-      return send(res, 503, JSON.stringify({ ok: false, error: 'Home Assistant is not configured' }));
-    }
-    var wanted = '';
-    try { wanted = decodeURIComponent(pathname.slice('/api/entity/'.length)); } catch (e) {}
-    var declared = screensaversModule ? screensaversModule.screensaverEntities() : null;
-    var allowedId = false;
-    for (var key in declared) {
-      if (Object.prototype.hasOwnProperty.call(declared, key) && declared[key] === wanted) allowedId = true;
-    }
-    if (!allowedId) {
-      return send(res, 404, JSON.stringify({
-        ok: false,
-        error: 'the screen saver on the TV does not declare ' + wanted.slice(0, 80)
-      }));
-    }
-    return haEntityModule.read(wanted, function (r) {
-      if (r && r.ok && screensaversModule) {
-        var customLbl = screensaversModule.screensaverEntityLabel(wanted);
-        if (customLbl) r.label = customLbl;
-      }
-      send(res, r.ok ? 200 : 502, JSON.stringify(r));
-    });
-  }
-
-  if (pathname === '/api/ha/test' && req.method === 'POST') {
-    if (!authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorized' }));
-    if (!config.allowControl) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    return readJsonBody(req, res, function (body) {
-      if (!haEntityModule) return send(res, 503, JSON.stringify({ ok: false, error: 'Home Assistant module not loaded' }));
-      var testOpts = { url: body && body.url, token: body && body.token };
-      if (body && typeof body.tlsRejectUnauthorized === 'boolean') testOpts.tlsRejectUnauthorized = body.tlsRejectUnauthorized;
-      haEntityModule.test(testOpts, function (r) {
-        send(res, r.ok ? 200 : 400, JSON.stringify(r));
-      });
-    });
-  }
-
-  if (pathname === '/api/ha/save' && req.method === 'POST') {
-    if (!authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorized' }));
-    if (!config.allowControl) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    return readJsonBody(req, res, function (body) {
-      if (!haEntityModule) return send(res, 503, JSON.stringify({ ok: false, error: 'Home Assistant module not loaded' }));
-      var haSaved = validateHaSettings(body);
-      if (haSaved.errors.length) {
-        return send(res, 400, JSON.stringify({ ok: false, error: haSaved.errors.join('; ') }));
-      }
-      if (installBusyRefusal(res)) return;
-      writeSettings({ homeAssistant: haSaved.value }, function (err) {
-        if (err) {
-          return send(res, 500, JSON.stringify({ ok: false, error: 'could not write ' + configFilePath + ': ' + err.message }));
-        }
-        applyHaConfig(haSaved.value);
-        console.log('config: saved Home Assistant API settings to ' + configFilePath);
-        send(res, 200, JSON.stringify({
-          ok: true,
-          enabled: config.homeAssistant.enabled !== false,
-          url: config.homeAssistant.url || '',
-          tokenSet: !!(config.homeAssistant.token),
-          tlsRejectUnauthorized: config.homeAssistant.tlsRejectUnauthorized !== false,
-          configured: haEntityModule.configured(),
-          status: (typeof haEntityModule.status === 'function') ? haEntityModule.status() : null
-        }));
-      });
-    });
-  }
-
-  if (pathname === '/api/ha/entities' && req.method === 'GET') {
-    if (!authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorized' }));
-    if (!haEntityModule || !haEntityModule.configured()) {
-      return send(res, 200, JSON.stringify({ ok: true, configured: false, entities: [] }));
-    }
-    return haEntityModule.list(function (r) {
-      send(res, r.ok ? 200 : 502, JSON.stringify({
-        ok: !!r.ok,
-        configured: true,
-        entities: r.entities || [],
-        error: r.error
-      }));
-    });
-  }
-
-  if (pathname === '/api/ha/bar' && req.method === 'GET' && haBarModule) {
-    if (!authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorized' }));
-    var haBarCfg = haBarModule.listConfig();
-    return send(res, 200, JSON.stringify({
-      ok: true,
-      configured: !!(haEntityModule && haEntityModule.configured()),
-      inHomeBar: !!(homeModule && homeModule.haBarInHomeBar()),
-      homeBarOffered: !!(homebarModule && homebarModule.status().offered),
-      entities: haBarCfg.entities,
-      showHints: haBarCfg.showHints
-    }));
-  }
-
-  if (pathname === '/api/ha/bar' && req.method === 'POST' && haBarModule) {
-    if (!authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorized' }));
-    if (!config.allowControl) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    return readJsonBody(req, res, function (body) {
-      var saved;
-      if (body && body.entities !== undefined) {
-        saved = haBarModule.saveConfig(body.entities, typeof body.showHints === 'boolean' ? { showHints: body.showHints } : null);
-      } else if (body && typeof body.showHints === 'boolean') {
-        saved = haBarModule.setOptions({ showHints: body.showHints });
-      } else {
-        saved = haBarModule.saveConfig(body && body.entities);
-      }
-      if (saved.ok && saved.entities && saved.entities.length && homeModule && homeModule.haBarInHomeBar() && haBarModule.sync) {
-        haBarModule.sync();
-      }
-      send(res, saved.ok ? 200 : 400, JSON.stringify(saved));
-    });
-  }
-
-  if (pathname === '/api/ha/bar/open' && req.method === 'POST' && haBarModule) {
-    if (!authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorized' }));
-    if (!config.allowControl) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    return haBarModule.open(function (r) {
-      send(res, r && r.ok ? 200 : 502, JSON.stringify(r || { ok: false, error: 'failed' }));
-    });
-  }
-
-  if (pathname === '/api/ha/bar/state' && req.method === 'GET' && haBarModule) {
-    if (!fromTV(req) && !authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorized' }));
-    var barLocale = barAsks(u, res);
-    return haBarModule.state(function (r) {
-      if (r && barLocale !== null) r.text = haBarModule.barText(barLocale);
-      send(res, 200, JSON.stringify(r || { ok: false, error: 'failed' }));
-    });
-  }
-  // The bar's page asks this while out of sight, without Home Assistant being asked.
-  if (pathname === '/api/ha/bar/page' && req.method === 'GET' && haBarModule) {
-    if (!fromTV(req) && !authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorized' }));
-    return send(res, 200, JSON.stringify({ ok: true, page: haBarModule.pageVersion() }));
-  }
-
-  // Glasshouse Home: a Home Assistant tile that steps is in focus, so Channel
-  // up and down set to Brightness go to Home (lib/remotekeys.js). The TV's own pages only.
-  if (pathname === '/api/home/ha-keys' && remoteKeysModule) {
-    if (!fromTV(req)) return send(res, 403, JSON.stringify({ ok: false, error: 'from the TV only' }));
-    // The tile last stepped by a channel key on webOS 11, which Home shows.
-    if (req.method === 'GET') return send(res, 200, JSON.stringify({ ok: true, last: remoteKeysModule.homeAdjustLast() }));
-    if (req.method !== 'POST') return send(res, 405, JSON.stringify({ ok: false }));
-    return readJsonBody(req, res, function (body) {
-      remoteKeysModule.setHomeAdjust(!!(body && body.on === true), function (r) { send(res, 200, JSON.stringify(r)); },
-        body && typeof body.id === 'string' ? body.id : '');
-    });
-  }
-  // A press the key filter launched a bar for, and a bar's page taking one (lib/barpress). The TV only.
-  if (pathname === '/api/bar/press' && req.method === 'POST' && barPressModule) {
-    if (!fromTV(req)) return send(res, 403, JSON.stringify({ ok: false, error: 'from the TV only' }));
-    return readJsonBody(req, res, function (body) {
-      var ok = barPressModule.pressed(body && body.app, body && body.press);
-      send(res, ok ? 200 : 400, JSON.stringify({ ok: ok }));
-    });
-  }
-  if (pathname === '/api/bar/seen' && req.method === 'GET' && barPressModule) {
-    if (!fromTV(req)) return send(res, 403, JSON.stringify({ ok: false, error: 'from the TV only' }));
-    barPressModule.seen(String(u.query.app || ''), Number(u.query.press));
-    return send(res, 200, JSON.stringify({ ok: true }));
-  }
-  if (pathname === '/api/bar/closed' && req.method === 'GET' && barPressModule) {
-    if (!fromTV(req)) return send(res, 403, JSON.stringify({ ok: false, error: 'from the TV only' }));
-    barPressModule.closed(String(u.query.app || ''), Number(u.query.press));
-    return send(res, 200, JSON.stringify({ ok: true }));
-  }
-  // The key filter's Brightness keys: a step made here, as the compositor's own call cannot read the level on webOS 4 (#1815). The TV only.
-  if (pathname === '/api/remotekeys/brightness' && req.method === 'POST' && remoteKeysModule) {
-    if (!fromTV(req)) return send(res, 403, JSON.stringify({ ok: false, error: 'from the TV only' }));
-    return readJsonBody(req, res, function (body) {
-      remoteKeysModule.brightnessFromFilter(body && body.delta, body && body.from, function (r) {
-        send(res, r && r.ok ? 200 : 502, JSON.stringify(r || { ok: false }));
-      });
-    });
-  }
-  // The key filter's Ambient light key: PicCap toggled here, as the dashboard does. The TV only.
-  if (pathname === '/api/remotekeys/piccap' && req.method === 'POST' && remoteKeysModule) {
-    if (!fromTV(req)) return send(res, 403, JSON.stringify({ ok: false, error: 'from the TV only' }));
-    return remoteKeysModule.piccapFromFilter(function (r) { send(res, 200, JSON.stringify(r)); });
-  }
-  if (pathname === '/api/ha/bar/act' && req.method === 'POST' && haBarModule) {
-    if (!fromTV(req) && !authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorized' }));
-    if (!fromTV(req) && !config.allowControl) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    barAsks(u, res);
-    return readJsonBody(req, res, function (body) {
-      haBarModule.act(body && body.id, body && body.action, body && body.value, body && body.prevState, function (r) {
-        send(res, r && r.ok ? 200 : 502, JSON.stringify(r || { ok: false, error: 'failed' }));
-      });
-    });
-  }
-
-  if (pathname === '/api/hdmi') {
-    return telemetryModule.hdmiInputs(function (r) { send(res, 200, JSON.stringify(r)); });
-  }
-
-  if (pathname === '/api/servicemenu') {
-    return oledModule.serviceMenuState(function (r) { send(res, 200, JSON.stringify(r)); });
-  }
-
-  if (pathname === '/api/logs') {
-    if (!logsModule) return send(res, 503, JSON.stringify({ ok: false, error: 'logs module unavailable' }));
-    var sourcesParam = u.query.sources ? String(u.query.sources).split(',') : null;
-    var limitParam = u.query.limit ? parseInt(u.query.limit, 10) : 100;
-    var filterParam = u.query.filter ? String(u.query.filter) : '';
-    var redactParam = u.query.redact === '1' || u.query.redact === 'true';
-    return logsModule.getLogs({
-      sources: sourcesParam,
-      limit: limitParam,
-      filter: filterParam,
-      since: u.query.since ? String(u.query.since) : '',
-      redact: redactParam
-    }, function (err, result) {
-      if (err) return send(res, 500, JSON.stringify({ ok: false, error: err.message }));
-      send(res, 200, JSON.stringify(result));
-    });
-  }
-
-  // First-run setup and the TV's own settings. The TV only: see fromTV.
-  if (pathname === '/api/setup') {
-    var isDemo = isSetupEmulated(u.query);
-    if (!fromTV(req) && !isDemo) return send(res, 403, JSON.stringify({ ok: false, error: 'only from the TV itself' }));
-    if (req.method === 'GET') {
-      /*
-       * Setup offers Always-on only on a TV that has it (a C2 on webOS 9.2
-       * does, a B8 on 4.4 does not). A B8 still answers for the alwaysOn value,
-       * so whether the TV has the feature is telemetry's alwaysOnSupported.
-       */
-      var checkAR = (telemetryModule && typeof telemetryModule.alwaysOnSupported === 'function')
-        ? telemetryModule.alwaysOnSupported
-        : function (cb) { cb(false); };
-      return checkAR(function (has) {
-        var st = setupState(isDemo);
-        if (!has && !isDemo) return send(res, 200, JSON.stringify(st));
-        if (isDemo) {
-          if (st.alwaysReady === undefined) st.alwaysReady = false;
-          return send(res, 200, JSON.stringify(st));
-        }
-        luna('com.webos.service.settings/getSystemSettings',
-             { category: 'general', keys: ['alwaysOn'] }, function (r) {
-          var ar = r && r.returnValue !== false && r.settings && r.settings.alwaysOn;
-          if (ar !== undefined && ar !== null) st.alwaysReady = ar === 'on' || ar === true;
-          send(res, 200, JSON.stringify(st));
-        });
-      });
-    }
-    if (req.method !== 'POST') return send(res, 405, JSON.stringify({ ok: false, error: 'GET or POST' }));
-    if (String(req.headers['content-type'] || '').toLowerCase().indexOf('application/json') !== 0) {
-      return send(res, 415, JSON.stringify({ ok: false, error: 'Content-Type must be application/json' }));
-    }
-    var stBody = '';
-    req.on('data', function (d) { stBody += d; if (stBody.length > 1024) req.destroy(); });
-    req.on('end', function () {
-      var a = null;
-      try { a = JSON.parse(stBody); } catch (e) {
-        return send(res, 400, JSON.stringify({ ok: false, error: 'malformed JSON' }));
-      }
-      var actionDemo = isDemo || isSetupEmulated(u.query, a);
-      if (actionDemo) {
-        if (a.action === 'network') {
-          simulatedSetupState.network = !!a.open;
-          return send(res, 200, JSON.stringify({ ok: true, restarting: false, demo: true }));
-        }
-        if (a.action === 'alwaysReady') {
-          simulatedSetupState.alwaysReady = !!a.on;
-          return send(res, 200, JSON.stringify({ ok: true, demo: true }));
-        }
-        if (a.action === 'handoff') {
-          var dummyUrl = (lanOrigin() || 'http://' + hostPort(localAddress4() || '192.168.1.131', config.port || 8080)) + '/?c=demo';
-          return send(res, 200, JSON.stringify({ ok: true, url: dummyUrl, demo: true }));
-        }
-        if (a.action === 'handoffStop') {
-          return send(res, 200, JSON.stringify({ ok: true, demo: true }));
-        }
-        if (a.action === 'done') {
-          return send(res, 200, JSON.stringify({ ok: true, demo: true }));
-        }
-        return send(res, 400, JSON.stringify({ ok: false, error: 'unknown action' }));
-      }
-      if (!config.allowControl && a.action !== 'done') {
-        return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-      }
-      if (a.action === 'network') {
-        if (installBusyRefusal(res)) return;
-        var open = !!a.open;
-        if (open === networkOpen()) return send(res, 200, JSON.stringify({ ok: true, restarting: false }));
-        return setNetworkAccess(open, function (err) {
-          if (err) return send(res, 500, JSON.stringify({ ok: false, error: msg('srv.saveSettingFailed.plain', 'could not save the setting') }));
-          console.log('setup: dashboard ' + (open ? 'opened to the network' : 'closed to this TV') + ', restarting');
-          /*
-           * Answer before restarting: the restart kills this process, and the
-           * browser needs the result to know the save itself succeeded.
-           */
-          send(res, 200, JSON.stringify({ ok: true, restarting: true }));
-          restartSoon(250, 'setup');
-        });
-      }
-      if (a.action === 'alwaysReady') {
-        return doControl('alwaysReady', !!a.on, function (r) {
-          send(res, r && r.ok ? 200 : 500, JSON.stringify(r && r.ok ? { ok: true } : { ok: false, error: msg('srv.tvRefused', 'the TV would not change it') }));
-        });
-      }
-      if (a.action === 'handoff') {
-        return startHandoff(function (err, link) {
-          if (err) return send(res, 500, JSON.stringify({ ok: false, error: err.message }));
-          send(res, 200, JSON.stringify({ ok: true, url: link }));
-        });
-      }
-      if (a.action === 'handoffStop') {
-        stopHandoff();
-        return send(res, 200, JSON.stringify({ ok: true }));
-      }
-      if (a.action === 'done') {
-        unlinkQuiet(SETUP_PENDING);
-        return send(res, 200, JSON.stringify({ ok: true }));
-      }
-      send(res, 400, JSON.stringify({ ok: false, error: 'unknown action' }));
-    });
-    return;
-  }
-
-  if (pathname === '/api/tvapp') {
-    return tvApp('status', function (r) {
-      if (r && r.ok) r.writable = config.allowControl;
-      send(res, 200, JSON.stringify(r));
-    });
-  }
-
-  // Stored picture-calibration files (size and checksum only), where the TV has them.
-  if (pathname === '/api/lutslots') {
-    return lutSlots.readSlots(function (r) {
-      send(res, 200, JSON.stringify({ ok: true, available: !!r.available, slots: r.slots || [] }));
-    });
-  }
-
-  if (pathname === '/api/oledcare') {
-    return telemetryModule.collectStats(function (st) {
-      var oledData = (st && st.oled) || {};
-      send(res, 200, JSON.stringify({
-        ok: true,
-        isOled: !!(st && st.oled),
-        available: !!(st && st.oled),
-        // Whether this TV has the service the service menu goes through.
-        serviceControls: oledModule.oledProtControllable(),
-        writable: config.allowControl,
-        // null where the TV says nothing; oled.js has the precedence.
-        gsr: (oledData.gsr_enabled === undefined) ? null : oledData.gsr_enabled,
-        tpc: (oledData.tpc_enabled === undefined) ? null : oledData.tpc_enabled,
-        gsrStressCount: (oledData.gsr_stress_count === undefined) ? null : oledData.gsr_stress_count,
-        screenShift: oledData.screen_shift || null,
-        logoDimming: oledData.logo_dimming || null,
-        // The panel's own wear figures, which belong beside the switches
-        // that decide how hard it is worked.
-        panelHours: (oledData.panel_hours === undefined) ? null : oledData.panel_hours,
-        hoursUntilComp: (oledData.hours_until_comp === undefined) ? null : oledData.hours_until_comp,
-        compInterval: (oledData.comp_interval_hours === undefined) ? 4 : oledData.comp_interval_hours,
-        hoursUntilRefresher: (oledData.hours_until_refresher === undefined) ? null : oledData.hours_until_refresher,
-        refresherInterval: (oledData.refresher_interval_hours === undefined) ? 2000 : oledData.refresher_interval_hours,
-        compStatus: oledData.comp_status || null,
-        refresherStatus: oledData.refresher_status || null,
-        compCycles: (oledData.comp_cycles === undefined) ? null : oledData.comp_cycles,
-        refresherCycles: (oledData.refresher_cycles === undefined) ? null : oledData.refresher_cycles,
-        failureAlerts: (oledData.failure_alerts === undefined) ? null : oledData.failure_alerts
-      }));
-    });
-  }
-
-  // Watch time, by UTC hour, for the last days (35 unless asked, at most 400).
-  if (pathname === '/api/history' && historyModule) {
-    var historyDays = parseInt(u.query.days, 10);
-    if (!(historyDays >= 1 && historyDays <= 400)) historyDays = 35;
-    var historyNow = Date.now();
-    var historyReply = historyModule.query(historyNow - historyDays * 86400000, historyNow);
-    historyReply.ok = true;
-    return send(res, 200, JSON.stringify(historyReply));
-  }
-
-  /*
-   * The keys that may log in as root over SSH: GET lists them, POST adds one,
-   * removes one or deletes the file. A key is a way in that outlasts this
-   * server, so changing them needs a token, which every /api/ request has
-   * then been checked for. A request from the TV itself is not enough: a page
-   * in its browser reached through a rebinding name, or any app on the TV,
-   * comes from 127.0.0.1 too, and a key added that way is root.
-   */
-  if (pathname === '/api/ssh' && sshKeysModule) {
-    var sshNeedsToken = !config.token;
-    if (req.method !== 'POST') {
-      return sshKeysModule.status(function (r) {
-        r.writable = !!config.allowControl && !sshNeedsToken;
-        r.needsToken = !!config.allowControl && sshNeedsToken;
-        // A key's comment is often its owner's address: only for whoever could change the keys.
-        if (sshNeedsToken) {
-          (r.keys || []).forEach(function (k) { delete k.comment; delete k.options; });
-        }
-        send(res, 200, JSON.stringify(r));
-      });
-    }
-    if (!config.allowControl) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    if (sshNeedsToken) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.ssh.needsToken', 'Changing SSH keys needs a token in config.json.') }));
-    }
-    return readJsonBody(req, res, function (body) {
-      var sshReply = function (r) {
-        if (r.ok) r.writable = true;
-        send(res, r.ok ? 200 : 400, JSON.stringify(r));
-      };
-      if (body.action === 'add') return sshKeysModule.add(body.key, sshReply);
-      if (body.action === 'remove') return sshKeysModule.remove(String(body.fingerprint || ''), sshReply);
-      if (body.action === 'deleteFile') return sshKeysModule.deleteFile(sshReply);
-      send(res, 400, JSON.stringify({ ok: false, error: 'unknown action' }));
-    });
-  }
-  // Screen-time limits: GET for the Advanced tab, POST to change any of the settings.
-  if (pathname === '/api/screentime' && screentimeModule) {
-    if (req.method !== 'POST') {
-      var stReply = screentimeModule.status(Date.now());
-      stReply.ok = true;
-      stReply.writable = !!config.allowControl;
-      return send(res, 200, JSON.stringify(stReply));
-    }
-    if (!config.allowControl) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    return readJsonBody(req, res, function (body) {
-      var st = screentimeModule.validate(body);
-      if (st.error) return send(res, 400, JSON.stringify({ ok: false, error: st.error }));
-      writeSettings({ screenTime: st.value }, function (err) {
-        if (err) return send(res, 500, JSON.stringify({ ok: false, error: 'could not save setting: ' + err.message }));
-        screentimeModule.apply(st.value);
-        var stSaved = screentimeModule.status(Date.now());
-        stSaved.ok = true;
-        stSaved.writable = true;
-        send(res, 200, JSON.stringify(stSaved));
-      });
-    });
-  }
-
-  // The Performance view's charts: the processor, memory, network and
-  // temperature over the last 5 minutes, hour or day.
-  // The System info view's fixed facts, and how the TV has been powered on.
-  if (pathname === '/api/sysinfo' && sysinfoModule) {
-    var si = {};
-    var facts = sysinfoModule.read();
-    for (var sk in facts) si[sk] = facts[sk];
-    si.ok = true;
-    si.powerOns = powerModule && typeof powerModule.powerOns === 'function' ? powerModule.powerOns() : null;
-    return send(res, 200, JSON.stringify(si));
-  }
-  // The colours on screen, for the dashboard's glow: colours only, no picture.
-  if (pathname === '/api/screen-colour' && screenColourModule) {
-    if (!screenGlowAllowed()) return send(res, 200, JSON.stringify({ ok: false, off: true }));
-    /*
-     * PicCap and Hue Sync stream from the TV's capture hardware themselves, and
-     * a capture of ours beside theirs could stall their stream. While either is
-     * capturing, the glow waits. Their status is asked as the stats ask it for
-     * the Ambient Light tab, from the same caches.
-     */
-    return piccapStatusFn(function (pc) {
-      huesyncStatusFn(function (hs) {
-        var busy = pc && pc.running ? 'piccap' : hs && hs.streaming ? 'huesync' : null;
-        if (busy) return send(res, 200, JSON.stringify({ ok: false, busy: busy }));
-        screenColourModule.read(function (c) { send(res, 200, JSON.stringify(c)); });
-      });
-    });
-  }
-  if (pathname === '/api/storage' && storageScanModule) {
-    // A rescan only by POST, so a page load never forces one.
-    return storageScanModule.query(req.method === 'POST', function (d) { send(res, 200, JSON.stringify(d)); });
-  }
-  if (pathname === '/api/perf' && perfHistoryModule) {
-    return send(res, 200, JSON.stringify(perfHistoryModule.query(String(u.query.range || '5m'))));
-  }
-
-  if (pathname === '/api/cpu') {
-    return telemetryModule.collectCpuProcesses(function (r) { send(res, 200, JSON.stringify(r)); });
-  }
-
-  if (pathname === '/api/processes') {
-    var allProcesses = u.query.all === '1' || u.query.all === 'true';
-    return telemetryModule.collectProcesses(allProcesses, function (r) { send(res, 200, JSON.stringify(r)); });
-  }
-
-  // LG's Game Optimizer settings, for the game input and genre in use, and
-  // the picture mode, since LG applies them only in its Game Optimizer mode.
-  if (pathname === '/api/game') {
-    return lgSettingsModule.collect('game', function (g) {
-      if (!g.rows.length) return send(res, 200, JSON.stringify({ ok: true, available: false }));
-      lunaFn('com.webos.service.settings/getSystemSettings', { category: 'picture', keys: ['pictureMode'] }, function (p) {
-        send(res, 200, JSON.stringify({
-          ok: true, available: true, rows: g.rows,
-          input: g.dimensions.other ? g.dimensions.other.gameInput : null,
-          pictureMode: (p && p.settings && p.settings.pictureMode) || null
-        }));
-      });
-    });
-  }
-
-  /*
-   * The Picture tabs: LG's picture settings for the picture on screen, and the
-   * input, picture mode and dynamic range they belong to. Read fresh enough to
-   * follow a change made with the remote while the tab is open.
-   */
-  if (pathname === '/api/picture/export') {
-    if (req.method !== 'GET') return send(res, 405, JSON.stringify({ ok: false, error: 'GET required' }));
-    return lgSettingsModule.exportPicture(function (r) {
-      send(res, r.ok === false ? 503 : 200, JSON.stringify(r));
-    });
-  }
-
-  if (pathname === '/api/picture') {
-    return lgSettingsModule.collect('picture', function (r) {
-      // available false where the TV offers none: both dashboards then leave the tab out.
-      send(res, 200, JSON.stringify({ ok: true, available: r.rows.length > 0, writable: !!config.allowControl, rows: r.rows,
-        dimension: r.dimensions.picture || null, inputs: telemetryModule.inputNameMap }));
-    }, 4000);
-  }
-
-  // Rows of lgsettings.js for the dashboards: ?section=sound,devices.
-  if (pathname === '/api/lgsettings') {
-    var secs = String(u.query.section || '').split(',').filter(Boolean);
-    return lgSettingsModule.collect(secs, function (r) {
-      // The names the TV gives its inputs, for the HDMI table.
-      r.inputs = telemetryModule.inputNameMap;
-      send(res, 200, JSON.stringify(r));
-    });
-  }
-
-  // Polled once a second while the Game tab is open; see game.js. The input's
-  // pipeline keeps running, and reporting, behind an app, so a reading counts
-  // only while that input is the app on screen.
-  if (pathname === '/api/game/fps') {
-    var fps = gameModule.frameRate();
-    return lunaFn('com.webos.applicationManager/getForegroundAppInfo', {}, function (fg) {
-      var inputKey = (telemetryModule && telemetryModule.inputKey) || names.shortAppId;
-      var onScreen = !!(fps.port && fg && fg.appId && names.hdmiKeyForPortId(fps.port) === inputKey(fg.appId));
-      send(res, 200, JSON.stringify({ ok: true, fps: onScreen ? fps : { frameRate: 0, vrrType: 'off', port: null } }));
-    });
-  }
-
-  /*
-   * The owner's own hosts list for the ad blocker: { mode, text } uploads one,
-   * { mode } changes how it is used, { clear: true } removes it. Larger than
-   * /api/control takes, so a route of its own, held to the same rules.
-   */
-  if (pathname === '/api/adblock/custom' && req.method === 'POST') {
-    if (!config.allowControl) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    if (!postGuard(req, res, 'application/json', false)) return;
-    var cbody = '';
-    var ctoo = false;
-    req.on('data', function (d) {
-      cbody += d;
-      if (cbody.length > 1048576) { ctoo = true; req.destroy(); }
-    });
-    req.on('end', function () {
-      if (ctoo) return;
-      var cj = null;
-      try { cj = JSON.parse(cbody); } catch (e) {
-        return send(res, 400, JSON.stringify({ ok: false, error: 'malformed JSON' }));
-      }
-      if (!cj || typeof cj !== 'object') {
-        return send(res, 400, JSON.stringify({ ok: false, error: 'malformed JSON' }));
-      }
-      privacyModule.setCustomHosts(cj, function (r) { send(res, r.ok ? 200 : 400, JSON.stringify(r)); });
-    });
-    return;
-  }
-
-  if (pathname === '/api/privacy') {
-    return privacyModule.collectPrivacy(function (pv) { send(res, 200, JSON.stringify(pv)); });
-  }
-
-  if (isInstallRoute(pathname)) return handleInstallRoute(req, res, u, pathname);
-
-  if (pathname === '/api/apps' && req.method === 'GET') {
-    return appsModule.getApps(function (d) {
-      d.tileHidingAvailable = tileHidingAvailable();
-      if (!d.tileHidingAvailable) { d.systemTiles = []; d.tileHidingEnabled = false; d.hiddenCount = 0; }
-      d.tileHidingHeld = false;
-      d.tileHidingOverridden = false;
-      servicesModule.getServices(function (sRes) {
-        if (sRes && sRes.services) d.services = sRes.services;
-        if (!preloadModule) return send(res, 200, JSON.stringify(d));
-        preloadWithIcons(function (pRes) {
-          d.preload = (pRes && pRes.apps) || [];
-          if (!quickAccessModule) return send(res, 200, JSON.stringify(d));
-          quickAccessModule.getQuickAccess(function (qa) {
-            d.quickAccess = qa && qa.supported ? qa : null;
-            if (!remoteKeysModule) return send(res, 200, JSON.stringify(d));
-            remoteKeysModule.getRemoteKeys(function (rk) {
-              d.remoteKeys = rk && rk.supported ? rk : null;
-              if (!appDnsModule) return send(res, 200, JSON.stringify(d));
-              appDnsModule.getAppDns(function (ad) {
-                d.appDns = ad && ad.supported ? ad.apps : null;
-                send(res, 200, JSON.stringify(d));
-              });
-            });
-          });
-        });
-      });
-    });
-  }
-
-  if (pathname === '/api/apps/icon' && (req.method === 'GET' || req.method === 'HEAD')) {
-    var iconAppId = u.query && u.query.id;
-    return appsModule.getIconPath(iconAppId, function (iconPath) {
-      if (!iconPath) return send(res, 404, JSON.stringify({ ok: false, error: 'icon not found' }));
-      sendIconFile(req, res, iconPath, function (status, error) {
-        send(res, status, JSON.stringify({ ok: false, error: error }));
-      });
-    });
-  }
-
-  if (pathname === '/api/apps/add-page' && req.method === 'POST') {
-    return readJsonBody(req, res, function (body) {
-      appsModule.addSavedPage(body && body.address, body && body.title, function (r) {
-        send(res, r && r.ok ? 200 : 400, JSON.stringify(r));
-      });
-    });
-  }
-
-  if (pathname === '/api/apps/remove-page' && req.method === 'POST') {
-    return readJsonBody(req, res, function (body) {
-      appsModule.removeSavedPage(body && body.launchPointId, function (r) {
-        send(res, r && r.ok ? 200 : 400, JSON.stringify(r));
-      });
-    });
-  }
-
-  // /api/apps/rename is the name it had in 0.55.0, when only the title changed.
-  if ((pathname === '/api/apps/edit-page' || pathname === '/api/apps/rename') && req.method === 'POST') {
-    return readJsonBody(req, res, function (body) {
-      appsModule.editSavedPage(body && body.launchPointId, body && body.title, body && body.address, function (r) {
-        send(res, r && r.ok ? 200 : 400, JSON.stringify(r));
-      });
-    });
-  }
-
-  if (pathname === '/api/apps/uninstall' && req.method === 'POST') {
-    return readJsonBody(req, res, function (body) {
-      appsModule.uninstallApp(body.id, function (r) {
-        if (r && r.ok) appsChangedFn();
-        send(res, r && r.ok ? 200 : 400, JSON.stringify(r));
-      });
-    });
-  }
-
-  if (pathname === '/api/apps/close' && req.method === 'POST') {
-    return readJsonBody(req, res, function (body) {
-      appsModule.closeRunningApp(body || {}, function (r) {
-        send(res, r && r.ok ? 200 : 400, JSON.stringify(r));
-      });
-    });
-  }
-
-  if ((pathname === '/api/apps/hide' || pathname === '/api/apps/unhide') && fromHomebrewChannel()) {
-    return send(res, 400, JSON.stringify({ ok: false, error: tileHidingOffMsg }));
-  }
-  if (pathname === '/api/apps/hide' && req.method === 'POST') {
-    return readJsonBody(req, res, function (body) {
-      appsModule.hideTile(body.id, function (r) {
-        send(res, r && r.ok ? 200 : 400, JSON.stringify(r));
-      });
-    });
-  }
-
-  if (pathname === '/api/apps/unhide' && req.method === 'POST') {
-    return readJsonBody(req, res, function (body) {
-      appsModule.unhideTile(body.id, function (r) {
-        send(res, r && r.ok ? 200 : 400, JSON.stringify(r));
-      });
-    });
-  }
-
-  if (pathname === '/api/apps/unhide-all' && req.method === 'POST') {
-    return readJsonBody(req, res, function () {
-      appsModule.unhideAllTiles(function (r) {
-        send(res, r && r.ok ? 200 : 400, JSON.stringify(r));
-      });
-    });
-  }
-
-  if (pathname === '/api/apps/tile-hiding' && req.method === 'POST') {
-    return readJsonBody(req, res, function (body) {
-      if (body && body.enabled && homeModule && homeModule.enabled()) {
-        return send(res, 400, JSON.stringify({ ok: false, error: msg('srv.apps.tilesGlasshouseHome', 'Glasshouse Home hides apps itself: arrange them there') }));
-      }
-      appsModule.setTileHidingEnabled(body && body.enabled, function (r) {
-        send(res, r && r.ok ? 200 : 400, JSON.stringify(r));
-      });
-    });
-  }
-
-  if (pathname === '/api/services' && req.method === 'GET') {
-    return servicesModule.getServices(function (d) { send(res, 200, JSON.stringify(d)); });
-  }
-
-  if (pathname === '/api/services/toggle' && req.method === 'POST') {
-    return readJsonBody(req, res, function (body) {
-      servicesModule.toggleService(body && body.id, !!(body && body.disabled), function (r) {
-        send(res, r && r.ok ? 200 : 400, JSON.stringify(r));
-      });
-    });
-  }
-
-  if (pathname === '/api/homescreen/banner' && req.method === 'POST') {
-    if (!config.allowControl) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    if (!postGuard(req, res, 'image/jpeg', true)) return;
-    if (!homeScreenModule) return refuseUpload(req, res, 'home screen module unavailable', 503);
-    return homeScreenModule.uploadBanner(req, function (r) {
-      if (!r.ok) return refuseUpload(req, res, r.error, r.status || 400);
-      send(res, 200, JSON.stringify(r));
-    });
-  }
-
-  if (pathname === '/api/homescreen' && req.method === 'POST') {
-    if (!config.allowControl) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    return readJsonBody(req, res, function (body) {
-      if (!homeScreenModule) return send(res, 503, JSON.stringify({ ok: false, error: 'home screen module unavailable' }));
-      function done(r) { send(res, r && r.ok ? 200 : 400, JSON.stringify(r)); }
-      body = body || {};
-      if (typeof body.allow === 'boolean') {
-        var allowHome = body.allow;
-        return writeSettings({ allowHomeLayout: allowHome }, function (err) {
-          if (err) return done({ ok: false, error: 'could not save setting: ' + err.message });
-          config.allowHomeLayout = allowHome;
-          homeScreenModule.allowChanged(allowHome, done);
-        });
-      }
-      if (body.restore === true) return homeScreenModule.restore(done);
-      if (typeof body.part === 'string') return homeScreenModule.setPart(body.part, !!body.shown, done);
-      if (typeof body.banner === 'string') return homeScreenModule.setBanner(body.banner, done);
-      if (typeof body.input === 'string') return homeScreenModule.setInput(body.input, !!body.onHome, done);
-      done({ ok: false, error: 'part, banner, input or restore expected' });
-    });
-  }
-
-  // The question app (lib/ask.js), only from the TV and only with the
-  // question's token. The card is worded in the TV's language: it shows over
-  // the picture, not on a dashboard that says which it wants.
-  if ((pathname === '/api/ask/current' || pathname === '/api/ask/answer' || pathname === '/api/ask/progress') && askModule) {
-    if (!fromTV(req)) return send(res, 403, JSON.stringify({ ok: false, error: 'only from the TV' }));
-    if (pathname === '/api/ask/current' || pathname === '/api/ask/progress') {
-      var askLang = tvLang();
-      if (askLang) /** @type {any} */ (res).glasshouseLang = askLang;
-      var askToken = String((u.query || {}).token || '');
-      if (pathname === '/api/ask/progress') {
-        return send(res, 200, JSON.stringify({ ok: true, progress: askModule.progressFor(askToken) }));
-      }
-      return send(res, 200, JSON.stringify({ ok: true, question: askModule.current(askToken) }));
-    }
-    if (req.method !== 'POST') return send(res, 405, JSON.stringify({ ok: false, error: 'POST only' }));
-    return readJsonBody(req, res, function (body) {
-      var answerToken = String(body.token || '');
-      var taken = askModule.answer(answerToken, String(body.choice || ''), String(body.how || ''));
-      // The answer set something going that the card follows.
-      send(res, 200, JSON.stringify({ ok: true, taken: taken, progress: !!askModule.progressFor(answerToken) }));
-    });
-  }
+  if (routesApps.handleAppsAndOverlaysRoute(req, res, u, pathname) !== NOT_HANDLED) return;
 
   if (pathname.indexOf('/api/home/') === 0 || pathname === '/api/home') {
-    if (homeModule) return handleHomeRoute(req, res, u, pathname);
+    if (homeModule) return routesHome.handleHomeRoute(req, res, u, pathname);
   }
 
-  if (pathname.indexOf('/api/iptv/') === 0 && iptvModule) return handleIptvRoute(req, res, u, pathname);
+  if (pathname.indexOf('/api/iptv/') === 0 && iptvModule) return routesHome.handleIptvRoute(req, res, u, pathname);
 
-  if (pathname === '/api/quickaccess' && req.method === 'POST') {
-    if (!config.allowControl) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    return readJsonBody(req, res, function (body) {
-      if (!quickAccessModule) return send(res, 503, JSON.stringify({ ok: false, error: 'quick access module unavailable' }));
-      var reply = function (r) { send(res, r && r.ok ? 200 : 400, JSON.stringify(r)); };
-      // { key, lg: true }: the key as LG has it (#1539).
-      if (body && body.lg === true) return quickAccessModule.resetQuickAccess(body.key, reply);
-      quickAccessModule.setQuickAccess(body && body.key, body && body.id, reply);
-    });
-  }
-
-  if (pathname === '/api/remote/available' && req.method === 'GET') {
-    var remoteAvailable = function (available) {
-      send(res, 200, JSON.stringify({ ok: true, available: available }));
-    };
-    var checkRemoteKeys = function () {
-      if (!remoteKeysModule) return remoteAvailable(false);
-      remoteKeysModule.isSupported(remoteAvailable);
-    };
-    if (!quickAccessModule) return checkRemoteKeys();
-    return quickAccessModule.isSupported(function (supported) {
-      if (supported) return remoteAvailable(true);
-      checkRemoteKeys();
-    });
-  }
-
-  // What the remote's keys do, on its own for the Home tab's Guide button choice.
-  // The LG remotes in use with this TV, for the Remote tab.
-  if (pathname === '/api/remotes' && req.method === 'GET') {
-    if (!remoteDetectModule) return send(res, 200, JSON.stringify({ ok: true, remotes: [], devices: [] }));
-    return remoteDetectModule.detect(function (r) {
-      send(res, 200, JSON.stringify({ ok: true, remotes: r.remotes, devices: r.devices }));
-    }, req.url.indexOf('fresh=1') !== -1);
-  }
-  if (pathname === '/api/remotekeys' && req.method === 'GET') {
-    if (!remoteKeysModule) return send(res, 200, JSON.stringify({ ok: true, supported: false }));
-    return remoteKeysModule.getRemoteKeys(function (rk) { send(res, 200, JSON.stringify(rk || { ok: true, supported: false })); });
-  }
-  // The bar's page asks for it while a Brightness key is held.
-  if (pathname === '/api/remotekeys/brightness' && req.method === 'GET') {
-    if (!remoteKeysModule) return send(res, 200, JSON.stringify({ ok: false }));
-    return remoteKeysModule.getBrightness(function (r) { send(res, 200, JSON.stringify(r)); });
-  }
-  if (pathname === '/api/remotekeys' && req.method === 'POST') {
-    if (!config.allowControl) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    return readJsonBody(req, res, function (body) {
-      if (!remoteKeysModule) return send(res, 503, JSON.stringify({ ok: false, error: 'remote keys module unavailable' }));
-      if (body && body.brightnessStep !== undefined) {
-        return remoteKeysModule.setBrightnessStep(body.brightnessStep, function (r) {
-          send(res, r && r.ok ? 200 : 400, JSON.stringify(r));
-        });
-      }
-      if (body && body.brightnessBarStyle !== undefined) {
-        return remoteKeysModule.setBrightnessBarStyle(body.brightnessBarStyle, function (r) {
-          send(res, r && r.ok ? 200 : 400, JSON.stringify(r));
-        });
-      }
-      if (body && body.remotes !== undefined) {
-        return remoteKeysModule.setRemoteSelection(body.remotes && body.remotes.mode, function (r) {
-          send(res, r && r.ok ? 200 : 400, JSON.stringify(r));
-        });
-      }
-      remoteKeysModule.setRemoteKey(body && body.key, body && body.action, body && body.id, function (r) {
-        send(res, r && r.ok ? 200 : 400, JSON.stringify(r));
-      });
-    });
-  }
-
-  if (pathname === '/api/preload/toggle' && req.method === 'POST') {
-    if (!config.allowControl) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    return readJsonBody(req, res, function (body) {
-      if (!preloadModule) return send(res, 503, JSON.stringify({ ok: false, error: 'preload module unavailable' }));
-      preloadModule.setPreloadOff(body && body.id, !!(body && body.off), function (r) {
-        send(res, r && r.ok ? 200 : 400, JSON.stringify(r));
-      });
-    });
-  }
-
-  if (pathname === '/api/appdns' && req.method === 'POST') {
-    if (!config.allowControl) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    return readJsonBody(req, res, function (body) {
-      if (!appDnsModule) return send(res, 503, JSON.stringify({ ok: false, error: 'per-app DNS unavailable' }));
-      appDnsModule.setAppDns(body && body.id, body && body.servers, function (r) {
-        send(res, r && r.ok ? 200 : 400, JSON.stringify(r));
-      });
-    });
-  }
-
-  // While switched off the endpoint does not exist: it falls through to the 404.
-  if (pathname === '/api/prometheus/metrics' && prometheusEnabled()) {
-    return telemetryModule.collectStats(function (s) {
-      var forwarded = syslogModule ? syslogModule.getCounters() : null;
-      var clock = ntpModule ? ntpModule.getStatus() : null;
-      var watched = historyModule && historyModule.status().running ? historyModule.totals() : null;
-      send(res, 200, prometheusModule.render(s, versionStr, forwarded, clock, watched), 'text/plain; version=0.0.4; charset=utf-8');
-    });
-  }
-
-  // The sound output's levels, for the Music Highway screen saver, which
-  // asks several times a second while it shows.
-  if (pathname === '/api/audio/levels' && req.method === 'GET') {
-    if (!authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorised' }));
-    if (!audioLevelsModule) return send(res, 503, JSON.stringify({ ok: false, error: 'audio levels not available' }));
-    return send(res, 200, JSON.stringify(audioLevelsModule.read()));
-  }
-
-  if (pathname === '/api/stats') {
-    return telemetryModule.collectStats(function (s) {
-      // PicCap's capture and Hue Sync's streaming, where installed, for the
-      // Ambient Light tab.
-      piccapStatusFn(function (pc) {
-        huesyncStatusFn(function (hs) {
-          var keyboardUp = keyboardUpFn();
-          // Network device scans, Glasshouse's beside LG's Auto device detection: on unless held down.
-          var scans = servicesModule && servicesModule.available('iconnectivity') ? !servicesModule.isDisabled('iconnectivity') : undefined;
-          if (!pc && !hs && !clockModule && keyboardUp === null && scans === undefined && u.query.with !== 'settings') return send(res, 200, JSON.stringify(s));
-          // Copied, since s is telemetry's cache.
-          var copy = {};
-          for (var k in s) copy[k] = s[k];
-          if (clockModule) copy.clockHour12 = clockHour12();
-          if (pc) { pc.writable = config.allowControl === true; copy.piccapCapture = pc; }
-          if (hs) { hs.writable = config.allowControl === true; copy.huesyncStreaming = hs; }
-          if (scans !== undefined) copy.deviceScans = scans;
-          // For the Control tab's keyboard box.
-          if (keyboardUp !== null) copy.keyboardUp = keyboardUp;
-          if (u.query.with !== 'settings') return send(res, 200, JSON.stringify(copy));
-          // The TV dashboard's System page, which reads one endpoint, also
-          // lists the sound and SIMPLINK settings.
-          lgSettingsModule.collect(['sound', 'hdmi', 'devices'], function (ls) {
-            copy.lgSettings = ls.rows;
-            send(res, 200, JSON.stringify(copy));
-          });
-        });
-      });
-    });
-  }
-
-  /* Reports what is known, and never checks on its own: the dashboard polls
-     this, and a poll that reached GitHub would be a request per viewer. */
-  if (pathname === '/api/update') {
-    return send(res, 200, JSON.stringify(updateSummary()));
-  }
-
-  if (pathname === '/api/settings' && req.method === 'GET') {
-    if (!authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorized' }));
-    return send(res, 200, JSON.stringify(getSettingsPayload()));
-  }
-
-  // The apps a restored backup listed that this TV still lacks, for the Apps tab.
-  if (pathname === '/api/backup/apps' && req.method === 'GET' && backupModule) {
-    return backupModule.pendingApps(function (apps) { send(res, 200, JSON.stringify({ ok: true, apps: apps })); });
-  }
-  if (pathname === '/api/backup/apps/clear' && req.method === 'POST' && backupModule) {
-    if (!config.allowControl) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    backupModule.clearPendingApps();
-    return send(res, 200, JSON.stringify({ ok: true, apps: [] }));
-  }
-
-  // A daily backup kept on the TV, by name, saved by the browser as a file.
-  if (pathname === '/api/backup/saved' && req.method === 'GET' && backupModule) {
-    var savedBackup = backupModule.readSaved(String(u.query.name || ''));
-    if (savedBackup === null) return send(res, 404, JSON.stringify({ ok: false, error: 'no such backup' }));
-    return send(res, 200, savedBackup);
-  }
-
-  // A backup of the TV's settings, saved by the browser as a file.
-  if (pathname === '/api/backup' && req.method === 'GET' && backupModule) {
-    return backupModule.create(function (b) { send(res, 200, JSON.stringify(b)); });
-  }
-
-  /*
-   * Restoring one changes LG's settings, so it is held to what saving the
-   * dashboard's settings is: controls on, JSON, and from this origin.
-   */
-  if (pathname === '/api/backup' && req.method === 'POST' && backupModule) {
-    if (!config.allowControl) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    if (String(req.headers['content-type'] || '').toLowerCase().indexOf('application/json') !== 0) {
-      return send(res, 415, JSON.stringify({ ok: false, error: 'Content-Type must be application/json' }));
-    }
-    var borigin = req.headers.origin;
-    if (borigin && String(borigin).replace(/^https?:\/\//, '') !== String(req.headers.host || '')) {
-      return send(res, 403, JSON.stringify({ ok: false, error: 'cross-origin request refused' }));
-    }
-    var bbody = '';
-    req.on('data', function (d) {
-      bbody += d;
-      if (bbody.length > 65536) req.destroy();
-    });
-    req.on('end', function () {
-      var b = null;
-      try { b = JSON.parse(bbody); } catch (e) {
-        return send(res, 400, JSON.stringify({ ok: false, error: 'malformed JSON' }));
-      }
-      if (installBusyRefusal(res)) return;
-      backupModule.restore(b, function (r) {
-        send(res, r.ok ? 200 : 400, JSON.stringify(r));
-        if (r.restart) restartSoon(250, 'backup');
-      });
-    });
-    return;
-  }
-
-  if (pathname === '/api/settings' && req.method === 'POST') {
-    if (!authed(u.query, req)) return send(res, 401, JSON.stringify({ ok: false, error: 'unauthorized' }));
-    if (!config.allowControl) {
-      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
-    }
-    var sctype = String(req.headers['content-type'] || '').toLowerCase();
-    if (sctype.indexOf('application/json') !== 0) {
-      return send(res, 415, JSON.stringify({ ok: false, error: 'Content-Type must be application/json' }));
-    }
-    var sorigin = req.headers.origin;
-    if (sorigin && String(sorigin).replace(/^https?:\/\//, '') !== String(req.headers.host || '')) {
-      return send(res, 403, JSON.stringify({ ok: false, error: 'cross-origin request refused' }));
-    }
-    var sbody = '';
-    req.on('data', function (d) {
-      sbody += d;
-      if (sbody.length > 8192) req.destroy();
-    });
-    req.on('end', function () {
-      var j = null;
-      try { j = JSON.parse(sbody); } catch (e) {
-        return send(res, 400, JSON.stringify({ ok: false, error: 'malformed JSON' }));
-      }
-      var v = validateSettings(j);
-      if (v.errors.length) {
-        return send(res, 400, JSON.stringify({ ok: false, error: v.errors.join('; ') }));
-      }
-      if (installBusyRefusal(res)) return;
-      writeSettings(v.value, function (err) {
-        if (err) {
-          return send(res, 500, JSON.stringify({ ok: false, error: 'could not write ' + configFilePath + ': ' + err.message }));
-        }
-        applyHaConfig(v.value.homeAssistant);
-        console.log('config: saved to ' + configFilePath + ', restarting to apply');
-        send(res, 200, JSON.stringify({ ok: true, restarting: true }));
-        restartSoon(250, 'settings');
-      });
-    });
-    return;
-  }
-
-  if (pathname === '/api/control' && req.method === 'POST') {
-    var ctype = String(req.headers['content-type'] || '').toLowerCase();
-    if (ctype.indexOf('application/json') !== 0) {
-      return send(res, 415, JSON.stringify({
-        ok: false, error: 'Content-Type must be application/json'
-      }));
-    }
-    var origin = req.headers.origin;
-    if (origin) {
-      var hostHdr = String(req.headers.host || '');
-      var oHost = String(origin).replace(/^https?:\/\//, '');
-      if (oHost !== hostHdr) {
-        return send(res, 403, JSON.stringify({ ok: false, error: 'cross-origin request refused' }));
-      }
-    }
-    var body = '';
-    req.on('data', function (d) {
-      body += d;
-      if (body.length > 4096) req.destroy();   // do not buffer junk
-    });
-    req.on('end', function () {
-      var j = null;
-      try { j = JSON.parse(body); } catch (e) {
-        return send(res, 400, JSON.stringify({ ok: false, error: 'malformed JSON' }));
-      }
-      if (!j || typeof j !== 'object') {
-        return send(res, 400, JSON.stringify({ ok: false, error: 'malformed JSON' }));
-      }
-      doControl(j.action, j.value, function (r) { send(res, 200, JSON.stringify(r)); });
-    });
-    return;
-  }
+  if (routesSystem.handleRemotesAndSystemRoute(req, res, u, pathname, readOnly) !== NOT_HANDLED) return;
 
   send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
 }
@@ -3672,11 +1903,15 @@ function init(opts) {
   if (opts.telemetry) telemetryModule = opts.telemetry;
   if (opts.oled) oledModule = opts.oled;
   if (opts.privacy) privacyModule = opts.privacy;
+  if (opts.localConnectivity) localConnectivityModule = opts.localConnectivity;
   if (opts.lgSettings) lgSettingsModule = opts.lgSettings;
   if (opts.audio) audioModule = opts.audio;
+  if (opts.signal) signalModule = opts.signal;
+  if (opts.scopes) scopesModule = opts.scopes;
   if (opts.btAudio) btAudioModule = opts.btAudio;
   if (opts.game) gameModule = opts.game;
   if (opts.apps) appsModule = opts.apps;
+  if (opts.pushedApps) pushedAppsModule = opts.pushedApps;
   if (opts.services) servicesModule = opts.services;
   if (opts.preload) preloadModule = opts.preload;
   if (opts.appDns) appDnsModule = opts.appDns;
@@ -3696,11 +1931,15 @@ function init(opts) {
   if (opts.audioLevels) audioLevelsModule = opts.audioLevels;
   if (opts.haEntity) haEntityModule = opts.haEntity;
   if (opts.haBar) haBarModule = opts.haBar;
+  if (opts.settingsBar) settingsBarModule = opts.settingsBar;
+  if (opts.recommended) recommendedModule = opts.recommended;
   if (opts.inputBar) inputBarModule = opts.inputBar;
   if (opts.inputBanner) inputBannerModule = opts.inputBanner;
   if (opts.ask) askModule = opts.ask;
+  if (opts.haCamera) haCameraModule = opts.haCamera;
   if (opts.updater) updaterModule = opts.updater;
   if (opts.logs) logsModule = opts.logs;
+  debugConfigured = !!opts.debugConfigured;
   if (opts.tvApp) tvAppFn = opts.tvApp;
   if (opts.restartSelf) restartSelfFn = opts.restartSelf;
   if (opts.piccapStatus) piccapStatusFn = opts.piccapStatus;
@@ -3708,6 +1947,7 @@ function init(opts) {
   if (opts.keyboardUp) keyboardUpFn = opts.keyboardUp;
   if (opts.repo) repoModule = opts.repo;
   if (opts.catalog) catalogModule = opts.catalog;
+  if (opts.addons) addonsModule = opts.addons;
   if (opts.installer) installerModule = opts.installer;
   if (opts.prometheus) prometheusModule = opts.prometheus;
   if (opts.syslog) syslogModule = opts.syslog;
@@ -3722,6 +1962,7 @@ function init(opts) {
   if (opts.power) powerModule = opts.power;
   if (opts.sshKeys) sshKeysModule = opts.sshKeys;
   if (opts.screentime) screentimeModule = opts.screentime;
+  if (opts.idlePowerOff) idlePowerOffModule = opts.idlePowerOff;
   if (opts.backup) backupModule = opts.backup;
   if (opts.fromHomebrewChannel) fromHbcFn = opts.fromHomebrewChannel;
   if (opts.tileHidingOff) tileHidingOffMsg = opts.tileHidingOff;
@@ -3730,9 +1971,155 @@ function init(opts) {
   if (opts.stateDir) uiCacheDir = opts.stateDir;
   if (opts.luna) lunaFn = opts.luna;
   if (opts.getMqttStatus) getMqttStatusFn = opts.getMqttStatus;
+  if (opts.mqttTry) mqttTryFn = opts.mqttTry;
   if (opts.appsChanged) appsChangedFn = opts.appsChanged;
   if (opts.version) versionStr = displayVersionStr = opts.version;
   if (opts.displayVersion) displayVersionStr = opts.displayVersion;
+  if (opts.screenshots) screenshotsModule = opts.screenshots;
+
+  var subCtx = {
+    assetPath: assetPath,
+    cookieToken: cookieToken,
+    tokenMatches: tokenMatches,
+    MAX_REPOS: MAX_REPOS,
+    NOT_HANDLED: NOT_HANDLED,
+    SETUP_PENDING: SETUP_PENDING,
+    addonsModule: addonsModule,
+    appDnsModule: appDnsModule,
+    applyHaConfig: applyHaConfig,
+    appsChangedFn: appsChangedFn,
+    appsModule: appsModule,
+    artModule: artModule,
+    askModule: askModule,
+    audioLevelsModule: audioLevelsModule,
+    audioModule: audioModule,
+    authed: authed,
+    backupModule: backupModule,
+    barAsks: barAsks,
+    barPressModule: barPressModule,
+    btAudioModule: btAudioModule,
+    catalogModule: catalogModule,
+    checkAlwaysOnSupport: checkAlwaysOnSupport,
+    clockHour12: clockHour12,
+    clockModule: clockModule,
+    config: config,
+    configFilePath: configFilePath,
+    controlsModule: controlsModule,
+    debugConfigured: debugConfigured,
+    doControl: doControl,
+    fetchLib: fetchLib,
+    fromHomebrewChannel: fromHomebrewChannel,
+    fromTV: fromTV,
+    gameModule: gameModule,
+    getSettingsPayload: getSettingsPayload,
+    getSonosLast: function () { return sonosLast; },
+    haBarModule: haBarModule,
+    haCameraModule: haCameraModule,
+    haEntityModule: haEntityModule,
+    haVoiceModule: haVoiceModule,
+    handleSonos: handleSonos,
+    handleSoundbar: handleSoundbar,
+    handleUpload: handleUpload,
+    historyModule: historyModule,
+    homeLauncherModule: homeLauncherModule,
+    homeModule: homeModule,
+    homePictureModule: homePictureModule,
+    homeScreenModule: homeScreenModule,
+    homebarModule: homebarModule,
+    hostAllowed: hostAllowed,
+    hostPort: hostPort,
+    huesyncStatusFn: huesyncStatusFn,
+    idlePowerOffModule: idlePowerOffModule,
+    inputBannerModule: inputBannerModule,
+    inputBarModule: inputBarModule,
+    installBusyRefusal: installBusyRefusal,
+    installError: installError,
+    installReply: installReply,
+    installerModule: installerModule,
+    iptvModule: iptvModule,
+    isSetupEmulated: isSetupEmulated,
+    keyboardUpFn: keyboardUpFn,
+    lanOrigin: lanOrigin,
+    lgHomeLayoutAvailable: lgHomeLayoutAvailable,
+    lgHomeOptions: lgHomeOptions,
+    lgSettingsModule: lgSettingsModule,
+    localAddress4: localAddress4,
+    localConnectivityModule: localConnectivityModule,
+    logsModule: logsModule,
+    luna: luna,
+    lunaFn: lunaFn,
+    lutSlots: lutSlots,
+    mqttTryFn: mqttTryFn,
+    networkOpen: networkOpen,
+    newsModule: newsModule,
+    noSignalStatus: noSignalStatus,
+    nosignal: nosignal,
+    ntpModule: ntpModule,
+    oledModule: oledModule,
+    perfHistoryModule: perfHistoryModule,
+    piccapStatusFn: piccapStatusFn,
+    postGuard: postGuard,
+    powerModule: powerModule,
+    preloadModule: preloadModule,
+    preloadWithIcons: preloadWithIcons,
+    privacyModule: privacyModule,
+    prometheusEnabled: prometheusEnabled,
+    prometheusModule: prometheusModule,
+    pushedAppsModule: pushedAppsModule,
+    quickAccessModule: quickAccessModule,
+    readJsonBody: readJsonBody,
+    readSonos: readSonos,
+    recommendedModule: recommendedModule,
+    refuseUpload: refuseUpload,
+    remoteDetectModule: remoteDetectModule,
+    remoteKeysModule: remoteKeysModule,
+    repoModule: repoModule,
+    restartSoon: restartSoon,
+    scopesModule: scopesModule,
+    screenColourModule: screenColourModule,
+    screenGlowAllowed: screenGlowAllowed,
+    screensaversModule: screensaversModule,
+    screenshotsModule: screenshotsModule,
+    screentimeModule: screentimeModule,
+    send: send,
+    sendIconFile: sendIconFile,
+    servicesModule: servicesModule,
+    setNetworkAccess: setNetworkAccess,
+    settingsBarModule: settingsBarModule,
+    setupState: setupState,
+    sideloadRefused: sideloadRefused,
+    sideloadVia: sideloadVia,
+    signalModule: signalModule,
+    simulatedSetupState: simulatedSetupState,
+    sonos: sonos,
+    soundbar: soundbar,
+    soundbarEvents: soundbarEvents,
+    sshKeysModule: sshKeysModule,
+    startHandoff: startHandoff,
+    stopHandoff: stopHandoff,
+    storageScanModule: storageScanModule,
+    sysinfoModule: sysinfoModule,
+    syslogModule: syslogModule,
+    telemetryModule: telemetryModule,
+    tileHidingAvailable: tileHidingAvailable,
+    tileHidingOffMsg: tileHidingOffMsg,
+    tvApp: tvApp,
+    tvLang: tvLang,
+    unlinkQuiet: unlinkQuiet,
+    updateSummary: updateSummary,
+    validateHaSettings: validateHaSettings,
+    validateSettings: validateSettings,
+    versionStr: versionStr,
+    volumeOverlayModule: volumeOverlayModule,
+    withoutNetworkIdentity: withoutNetworkIdentity,
+    writeSettings: writeSettings
+  };
+  routesAuror.init(subCtx);
+  routesHome.init(subCtx);
+  routesMedia.init(subCtx);
+  routesHa.init(subCtx);
+  routesApps.init(subCtx);
+  routesSystem.init(subCtx);
 
   return {
     handleRequest: handleRequest,
@@ -3756,6 +2143,7 @@ function init(opts) {
 }
 
 module.exports = {
+  homeWheel: homeWheel,
   init: init,
   handleRequest: handleRequest,
   send: send,
