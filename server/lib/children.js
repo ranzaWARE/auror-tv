@@ -123,7 +123,15 @@ function setGaps(gap, startupGap) {
  * stderr and then becomes the program, with the same pid. Short-lived children
  * let go of their copies as they exit.
  */
-var CLOSE_INHERITED = 'for f in /proc/$$/fd/*; do n=${f##*/}; [ "$n" -gt 2 ] 2>/dev/null && eval "exec $n>&-"; done; exec "$0" "$@"';
+/*
+ * dash, the /bin/sh of Debian and Ubuntu, reads only one digit before a
+ * redirection: "exec 10>&-" runs a program called 10, and the failed exec
+ * ends the shell with 127 before the program starts. Where a subshell shows
+ * that, descriptors from 10 up are left open; BusyBox's sh on the TV closes them.
+ */
+var CLOSE_INHERITED = 'if ( eval "exec 10>&-" ) 2>/dev/null; then wide=1; fi; ' +
+  'for f in /proc/$$/fd/*; do n=${f##*/}; [ "$n" -gt 2 ] 2>/dev/null || continue; ' +
+  '[ "$n" -gt 9 ] && [ -z "$wide" ] && continue; eval "exec $n>&-"; done; exec "$0" "$@"';
 
 // The program's path, looked up in PATH as spawn would, or '' where it is not found.
 function whereIs(cmd) {
