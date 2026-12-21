@@ -10,6 +10,7 @@ var msg = require('./say').msg;
 var screensavers = require('./screensavers');
 var remotebuttons = require('./remotebuttons');
 var askQuestion = require('./ask');
+var haCamera = require('./hacamera');
 var topics = require('./topics');
 var names = require('./names');
 var hexColor = require('./util').hexColor;
@@ -102,6 +103,10 @@ var HA_ENTITIES = [
   { id: 'sound_output', type: 'select', name: 'Sound Output', cat: 'controls' },
   { id: 'app', type: 'select', name: 'Application', cat: 'controls' },
   { id: 'active_app', type: 'sensor', name: 'Active App', cat: 'controls' },
+  { id: 'display_state', type: 'sensor', name: 'TV Display State', cat: 'controls' },
+  { id: 'last_wake_reason', type: 'sensor', name: 'Last TV Wake Reason', cat: 'diagnostics' },
+  { id: 'iptv_channel', type: 'sensor', name: 'IPTV Channel', cat: 'controls' },
+  { id: 'iptv_programme', type: 'sensor', name: 'IPTV Programme', cat: 'controls' },
   { id: 'play_state', type: 'sensor', name: 'Player State', cat: 'controls' },
   { id: 'sound_format', type: 'sensor', name: 'Sound Format', cat: 'controls' },
   { id: 'volume_up', type: 'button', name: 'Volume Up', cat: 'controls' },
@@ -118,6 +123,8 @@ var HA_ENTITIES = [
   { id: 'keyboard_backspace', type: 'button', name: 'Keyboard Backspace', cat: 'controls' },
   { id: 'remote_button', type: 'event', name: 'Remote Button', cat: 'controls' },
   { id: 'question_answer', type: 'event', name: 'Question Answer', cat: 'controls' },
+  { id: 'camera_answer', type: 'event', name: 'Camera Answer', cat: 'controls' },
+  { id: 'preferred_sound_output_restored', type: 'event', name: 'Preferred Sound Output Restored', cat: 'controls' },
   { id: 'play', type: 'button', name: 'Play', cat: 'controls' },
   { id: 'pause', type: 'button', name: 'Pause', cat: 'controls' },
   { id: 'play_pause', type: 'button', name: 'Play / Pause', cat: 'controls' },
@@ -311,6 +318,9 @@ var DEFAULT_APPS = {
   'com.apple.appletv': 'Apple TV'
 };
 
+// Glasshouse's standalone IPTV app (lib/home.js), offered as the IPTV source.
+var IPTV_APP_ID = 'com.tvweb.iptv';
+
 function appNames(installed) {
   var byId = {}, taken = {};
   var add = function (id, title) {
@@ -323,7 +333,11 @@ function appNames(installed) {
   if (!installed || !installed.length) {
     for (var d in DEFAULT_APPS) add(d, DEFAULT_APPS[d]);
   } else {
-    for (var i = 0; i < installed.length; i++) add(installed[i].id, installed[i].title);
+    for (var i = 0; i < installed.length; i++) {
+      // Glasshouse IPTV is the IPTV source, which opens it with the guide.
+      if (installed[i].id === IPTV_APP_ID) continue;
+      add(installed[i].id, installed[i].title);
+    }
   }
   // LG's Settings is a system app the installed list leaves out, but it
   // launches like any other: offered so a non-admin client can open it.
@@ -532,7 +546,7 @@ function mediaPlayerConfig(opts, topic) {
   Object.keys(appsById).forEach(function (id) {
     addSource(id, appsById[id], 'launch_app', iconUrl(id));
   });
-  // Internet TV is not an app of the TV's: its source opens its guide on Glasshouse Home, where there is a lineup.
+  // IPTV is not an app of the TV's: its source opens its guide on Glasshouse Home, where there is a lineup.
   if ((opts.channels || []).length) addSource('iptv', 'IPTV', 'openInternetTv');
 
   /*
@@ -543,7 +557,7 @@ function mediaPlayerConfig(opts, topic) {
   var soundModes = soundModeRow && soundModeRow.choices
     ? soundModeRow.choices.map(function (c) { return { id: c.value, name: c.label }; })
     : [];
-  // Internet TV's lineup, { id: 'playlist:key', name, image }: its own folder of the media browser.
+  // IPTV's lineup, { id: 'playlist:key', name, image }: its own folder of the media browser.
   var channels = opts.channels || [];
   // Picking a channel needs play_media, which then also carries the apps of the browser (tvweb.js).
   function withPlayMedia(commands) {
@@ -596,7 +610,7 @@ function mediaPlayerConfig(opts, topic) {
  * value_templates over telemetry - see mediaPlayerConfig. Built from the same
  * publish telemetry already computed, so this costs no extra reads.
  */
-function mediaPlayerState(pub, iconBaseUrl, channel) {   // channel: { name, logoUrl } of Internet TV playing
+function mediaPlayerState(pub, iconBaseUrl, channel) {   // channel: { name, logoUrl } of IPTV playing
   pub = pub || {};
   var media = pub.media || {};
   /*
@@ -615,24 +629,24 @@ function mediaPlayerState(pub, iconBaseUrl, channel) {   // channel: { name, log
     state: pub.tvOff ? 'off' : mediaState,
     volume: typeof pub.volume === 'number' ? pub.volume : null,
     muted: typeof pub.muted === 'boolean' ? pub.muted : null,
-    // Internet TV plays inside Home, which would otherwise show as the source.
+    // IPTV plays inside Home, which would otherwise show as the source.
     source: channel ? 'IPTV' : (pub.input_source || pub.app || null),
     // The TV's own Sound Mode (Standard, Cinema...) - see mediaPlayerConfig.
-    // Internet TV lists its channels in the selector in place of the sound modes (the integration's sound_mode_list).
+    // IPTV lists its channels in the selector in place of the sound modes (the integration's sound_mode_list).
     sound_mode: channel ? (channel.id || null) : ((pub.lgs && pub.lgs.soundMode) || null),
     sound_mode_list: channel ? 'channels' : null,
     // The sound mode in use, which the channel list in the selector hides.
     sound_mode_current: (pub.lgs && pub.lgs.soundMode) || null,
     app_name: channel ? 'IPTV' : (pub.display_title || pub.app_name || pub.app || ''),
     app_id: appId,
-    // The Internet TV channel playing full screen, when there is one.
+    // The IPTV channel playing full screen, when there is one.
     media_title: channel ? channel.name : null,
     media_channel: channel ? channel.name : null,
     // Always sent, null when there is none: the integration merges each state
     // into the last, so a field left out would keep the last channel's value.
-    // false while Internet TV plays and live TV cannot be paused, null otherwise.
+    // false while IPTV plays and live TV cannot be paused, null otherwise.
     pausable: channel ? channel.pausable === true : null,
-    // Internet TV has no stop.
+    // IPTV has no stop.
     stoppable: channel ? false : null,
     media_content_type: null,
     media_series_title: null,
@@ -655,6 +669,30 @@ function mediaPlayerState(pub, iconBaseUrl, channel) {   // channel: { name, log
     }
   }
   return out;
+}
+
+// Keep the discovery options stable even if a TV reports an unfamiliar power state.
+var DISPLAY_STATES = ['On', 'Screen off', 'Screen Saver', 'Always Ready', 'Standby', 'Off', 'Starting up'];
+function tvActivityState(stats, channel) {
+  var power = stats.powerState || {};
+  var displayState = names.powerState(power.raw).display;
+  if (DISPLAY_STATES.indexOf(displayState) === -1) displayState = null;
+  if (stats.tvOff && power.systemOn !== false) displayState = 'Standby';
+  else if (stats.screenSaver && power.systemOn !== false) displayState = 'Screen Saver';
+  var rawReason = power.onReason;
+  var wakeReason = null;
+  if (rawReason) {
+    var label = names.powerOnReason(rawReason).label;
+    wakeReason = label === 'hdmi_cec' ? 'HDMI CEC' : label.replace(/_/g, ' ').replace(/^./, function (c) { return c.toUpperCase(); });
+  }
+  var playing = !stats.tvOff && power.systemOn !== false && channel;
+  var programme = playing && channel.programme;
+  return {
+    display_state: displayState,
+    wake_reason: wakeReason,
+    iptv_channel: playing && channel.name ? channel.name.slice(0, 255) : null,
+    iptv_programme: programme && programme.title ? programme.title.slice(0, 255) : null
+  };
 }
 
 // HH:MM of a time in ms, on the TV's own clock.
@@ -781,6 +819,46 @@ function buildEntities(opts) {
           state_topic: topic.telemetry,
           value_template: '{{ value_json.emmc.wear }}',
           icon: 'mdi:wrench-clock'
+        }
+      },
+      // A retained telemetry packet from before these entities can lack tvActivity.
+      {
+        type: 'sensor', id: 'display_state',
+        payload: {
+          name: 'TV Display State',
+          device_class: 'enum',
+          options: DISPLAY_STATES.slice(),
+          state_topic: topic.telemetry,
+          value_template: '{{ value_json.tvActivity.display_state if value_json.tvActivity else none }}',
+          icon: 'mdi:television'
+        }
+      },
+      {
+        type: 'sensor', id: 'last_wake_reason',
+        payload: {
+          name: 'Last TV Wake Reason',
+          state_topic: topic.telemetry,
+          value_template: '{{ value_json.tvActivity.wake_reason if value_json.tvActivity else none }}',
+          entity_category: 'diagnostic',
+          icon: 'mdi:power'
+        }
+      },
+      {
+        type: 'sensor', id: 'iptv_channel',
+        payload: {
+          name: 'IPTV Channel',
+          state_topic: topic.telemetry,
+          value_template: '{{ value_json.tvActivity.iptv_channel if value_json.tvActivity else none }}',
+          icon: 'mdi:television-classic'
+        }
+      },
+      {
+        type: 'sensor', id: 'iptv_programme',
+        payload: {
+          name: 'IPTV Programme',
+          state_topic: topic.telemetry,
+          value_template: '{{ value_json.tvActivity.iptv_programme if value_json.tvActivity else none }}',
+          icon: 'mdi:television-guide'
         }
       },
       {
@@ -1429,7 +1507,7 @@ function buildEntities(opts) {
         payload: {
           name: 'Ambient Light', state_topic: topic.telemetry,
           value_template: '{{ value_json.lightSensor.lux if value_json.lightSensor else none }}',
-          device_class: 'illuminance', state_class: 'measurement', icon: 'mdi:brightness-5'
+          device_class: 'illuminance', state_class: 'measurement', unit_of_measurement: 'lx', icon: 'mdi:brightness-5'
         }
       },
       {
@@ -1671,6 +1749,26 @@ function buildEntities(opts) {
           state_topic: topic.eventsAsk,
           event_types: askQuestion.EVENT_TYPES,
           icon: 'mdi:help-box-outline'
+        }
+      },
+      {
+        // What became of a camera card sent to command/haCamera
+        // (lib/hacamera.js); a button pressed is the event's "choice".
+        type: 'event', id: 'camera_answer',
+        payload: {
+          name: 'Camera Answer',
+          state_topic: topic.eventsHaCamera,
+          event_types: haCamera.EVENT_TYPES,
+          icon: 'mdi:doorbell-video'
+        }
+      },
+      {
+        type: 'event', id: 'preferred_sound_output_restored',
+        payload: {
+          name: 'Preferred Sound Output Restored',
+          state_topic: topic.eventsSoundOutputRestored,
+          event_types: ['restored'],
+          icon: 'mdi:speaker'
         }
       },
       {
@@ -2091,6 +2189,11 @@ function filterWithholds(entities, opts) {
     console.log('mqtt: user configuration withheld ' + userWithheld + ' entities');
   }
 
+  // The optional player already carries the channel and guide listing. Clear
+  // retained sensor discovery only when the player itself will be published.
+  if (entities.some(function (e) { return e.id === 'media_player'; })) {
+    withhold(byId('iptv_channel', 'iptv_programme'));
+  }
   return entities;
 }
 
@@ -2113,5 +2216,6 @@ module.exports = {
   buildEntities: buildEntities,
   filterWithholds: filterWithholds,
   defaultEntityId: defaultEntityId,
+  tvActivityState: tvActivityState,
   mediaPlayerState: mediaPlayerState
 };

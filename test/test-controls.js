@@ -223,6 +223,14 @@ console.log('Running test-controls.js ...');
     assert.strictEqual(lastCall.payload.id, 'com.webos.app.hdmi2');
   });
 
+  // Sound test
+  controls.doControl('soundTest', null, function (res) {
+    assert.strictEqual(res.ok, true);
+    assert.strictEqual(lastCall.uri, 'com.webos.applicationManager/launch');
+    assert.strictEqual(lastCall.payload.id, 'com.webos.app.customersupport');
+    assert.deepEqual(lastCall.payload.params, { target: 'soundTest' });
+  });
+
   // Launch app by title resolution
   controls.doControl('launchApp', 'Netflix', function (res) {
     assert.strictEqual(res.ok, true);
@@ -850,6 +858,30 @@ console.log('Running test-controls.js ...');
   assert.deepEqual(savedArgs, { id: 'ambient', ents: { climate: 'sensor.temp' } });
   assert.strictEqual(cleared, 1);
   console.log('  ✓ screensaverEntities validates arguments and delegates to screensavers');
+})();
+
+(function testOpenChannel() {
+  var calls = [];
+  controls.init({
+    config: { allowControl: true },
+    luna: function (uri, payload, cb) {
+      calls.push({ uri: uri, payload: payload });
+      cb({ returnValue: true });
+    },
+    clearLunaCache: function () {},
+    telemetry: { clearCache: function () {} }
+  });
+  controls.doControl('openChannel', '', function (res) {
+    assert.strictEqual(res.ok, false);
+  });
+  assert.strictEqual(calls.length, 0);
+  controls.doControl('openChannel', '7_141_101_101_2050_6943_2', function (res) {
+    assert.strictEqual(res.ok, true);
+  });
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].uri, 'com.webos.service.apiadapter/tv/openChannel');
+  assert.deepEqual(calls[0].payload, { channelId: '7_141_101_101_2050_6943_2' });
+  console.log('  ✓ openChannel validates channelId and calls apiadapter/tv/openChannel');
 })();
 
 console.log('ALL test-controls.js assertions passed!\n');

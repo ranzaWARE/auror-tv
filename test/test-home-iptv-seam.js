@@ -1,0 +1,328 @@
+/**
+ * test/test-home-iptv-seam.js - Home and its IPTV part agree on what
+ * passes between them
+ *
+ * home.html loads home-iptv-ui.js only where a playlist is set up, and until
+ * then calls stand-ins (IPTV_OFF). Every iptv.<name> the page calls needs a
+ * stand-in and the module's own, or one of the two TVs, with and without a
+ * playlist, finds it missing; every h.<name> the module reads needs handing
+ * over in iptvHost(). Then runs the module's install() against a page made of
+ * the host's names, to see it starts and gives back what it promises.
+ */
+var assert = require('assert');
+var fs = require('fs');
+var path = require('path');
+
+console.log('Running test-home-iptv-seam.js ...');
+
+var assets = path.join(__dirname, '..', 'server', 'assets');
+var page = fs.readFileSync(path.join(assets, 'home.html'), 'utf8');
+var mod = fs.readFileSync(path.join(assets, 'home-iptv-ui.js'), 'utf8');
+
+function names(src, re) {
+  var out = {};
+  src.replace(re, function (m, before, n) { out[n] = true; return m; });
+  return Object.keys(out).sort();
+}
+function block(src, from, to) {
+  var i = src.indexOf(from), j = src.indexOf(to, i);
+  assert.ok(i !== -1 && j !== -1, from.trim() + ' is there');
+  return src.slice(i, j);
+}
+function keys(src) { return names(src, /^( {4,6})([A-Za-z_$][\w$]*):/gm); }
+function missing(want, have) { return want.filter(function (n) { return have.indexOf(n) === -1; }); }
+
+var called = names(page, /(^|[^\w$.'\/-])iptv\.([A-Za-z_$][\w$]*)/g);
+var stubs = keys(block(page, '  var IPTV_OFF = {', '\n  };'));
+var given = keys(block(mod, '    return {\n', '\n    };'));
+var host = keys(block(page, '  function iptvHost() {', '\n  }\n'));
+var read = names(mod, /(^|[^\w$.])h\.([A-Za-z_$][\w$]*)/g);
+
+assert.ok(called.length > 30, 'the page calls IPTV through iptv');
+assert.deepEqual(missing(called, stubs), [], 'every iptv.<name> the page calls has a stand-in');
+assert.deepEqual(missing(called, given), [], 'every iptv.<name> the page calls is given by the module');
+assert.deepEqual(missing(stubs, given), [], 'no stand-in is left for something the module no longer gives');
+console.log('  ✓ every iptv.<name> Home calls has a stand-in and the module\'s own (' + called.length + ')');
+assert.deepEqual(missing(read, host), [], 'every h.<name> the module reads is in iptvHost()');
+assert.deepEqual(missing(host, read), [], 'iptvHost() hands over nothing the module does not read');
+console.log('  ✓ every h.<name> the module reads is handed over (' + read.length + ')');
+
+// The page holds nothing of the module's: its markup, styles and player are loaded with it.
+['<section id="guide">', '<section id="adder">', '<div id="player"', '<script src="/assets/home-iptv.js">',
+  '/* IPTV. Its tiles keep'].forEach(function (s) {
+  assert.equal(page.indexOf(s), -1, s + ' is not in home.html');
+});
+console.log('  ✓ home.html carries none of IPTV\'s markup, styles or scripts');
+
+// install() against a page with only what the host gives: it draws its markup and returns its calls.
+(function () {
+  var made = [];
+  function el(id) {
+    var e = { id: id, style: {}, children: [], className: '', listeners: {} };
+    e.addEventListener = function (type, fn) { e.listeners[type] = fn; };
+    e.appendChild = function (c) { e.children.push(c); return c; };
+    e.setAttribute = e.removeAttribute = function () {};
+    e.getAttribute = function () { return null; };
+    e.querySelector = function () { return null; };
+    e.querySelectorAll = function () { return []; };
+    return e;
+  }
+  var byIdMap = {}, banner = el('banner'), body = el('stage'), inserted = [];
+  banner.parentNode = body;
+  body.insertBefore = function (c) { inserted.push(c); };
+  var holder = el('holder'), kids = [el('guide'), el('adder'), el('player')];
+  Object.defineProperty(holder, 'innerHTML', { set: function (html) {
+    holder.html = html;
+    var left = kids.slice();
+    Object.defineProperty(holder, 'firstChild', { configurable: true, get: function () { return left[0]; } });
+    body.insertBefore = function (c) { inserted.push(c); left.shift(); };
+  } });
+  var starts = [], timers = [];
+  function schedule(fn, delay) {
+    var timer = { fn: fn, delay: delay };
+    timers.push(timer);
+    return timer;
+  }
+  function cancel(timer) { if (timer) timer.cancelled = true; }
+  var fakeStream = { play: function (it) { starts.push(it.id); }, state: { radio: false, seekTarget: null }, stop: function () {}, release: function () {} };
+  var win = {
+    TVWebHomeIptv: { create: function () { return fakeStream; },
+      bufferedAhead: function () { return 0; }, createCushionMemo: function () { return {}; } },
+    localStorage: { getItem: function () { return null; }, setItem: function () {}, removeItem: function () {} },
+    addEventListener: function () {}
+  };
+  var doc = {
+    createElement: function () { var e = el(); made.push(e); return made.length === 1 ? holder : e; },
+    querySelectorAll: function () { return []; },
+    addEventListener: function () {}
+  };
+  var h = {};
+  host.forEach(function (n) { h[n] = function () {}; });
+  h.$ = function (id) { return byIdMap[id] || (byIdMap[id] = id === 'banner' ? banner : el(id)); };
+  h.KEY = { left: 37, up: 38, right: 39, down: 40, ok: 13, back: 461 };
+  h.$('bdBar').parentNode = el();
+  h.state = {}; h.tilePreview = {}; h.previewState = {};
+  h.t = function (k, en) { return en; };
+  h.esc = function (s) { return String(s); };
+  var run = new Function('window', 'document', 't', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'console',
+    mod + '\nreturn window.TVWebHomeIptvUi;');
+  var noop = function () {};
+  var ui = run(win, doc, h.t, schedule, cancel, noop, noop, { log: noop, error: noop, warn: noop });
+  assert.ok(ui && typeof ui.install === 'function', 'the module sets window.TVWebHomeIptvUi');
+  win.TVWebIptvNames = require('../server/assets/iptv-names.js');
+  win.TVWebIptvFinder = { install: function () {
+    return { openFind: noop, close: noop, key: noop, click: noop, hover: noop, isTyping: noop };
+  } };
+  var api = ui.install(h);
+  assert.deepEqual(Object.keys(api).sort(), given, 'install() gives back what it lists');
+  assert.equal(inserted.length, 3, 'its three panels go before the banner');
+  assert.ok(/Add channels/.test(holder.html), 'its markup is in the page\'s language');
+  assert.equal(api.adder.open, false);
+  console.log('  ✓ install() draws its panels and gives back its calls');
+
+  // Just the classes and attributes the guide reads are materialised.
+  var grid = h.$('gBody'), draws = 0;
+  grid.clientHeight = 237;
+  function node(classes, key, value) {
+    var item = el();
+    item.className = classes;
+    item.getAttribute = function (attr) { return key === attr ? value : null; };
+    item.classList = {
+      add: function (name) { item.className += ' ' + name; },
+      remove: function (name) {
+        item.className = item.className.split(' ').filter(function (part) { return part !== name; }).join(' ');
+      }
+    };
+    return item;
+  }
+  function hasClass(item, cls) { return item.className.split(' ').indexOf(cls) !== -1; }
+  function parseRows(html) {
+    return html.split(/(?=<div class="gr(?: focus)?" data-g=)/).filter(Boolean).map(function (part) {
+      var r = /class="([^"]+)" data-g="(\d+)"/.exec(part);
+      var row = node(r[1], 'data-g', r[2]), match;
+      var cells = /class="(gc(?: [^"]*)?)"(?: data-s="(\d+)")?/g;
+      while ((match = cells.exec(part))) row.children.push(node(match[1], 'data-s', match[2]));
+      row.querySelector = function (selector) {
+        var at = /data-s="(\d+)"/.exec(selector);
+        return row.children.filter(function (c) {
+          if (at) return c.getAttribute('data-s') === at[1];
+          return hasClass(c, selector.split('.')[2]);
+        })[0] || null;
+      };
+      return row;
+    });
+  }
+  Object.defineProperty(grid, 'innerHTML', { set: function (html) {
+    draws++;
+    grid.children = parseRows(html);
+  } });
+  grid.removeChild = function (child) { grid.children.splice(grid.children.indexOf(child), 1); };
+  grid.insertAdjacentHTML = function (where, html) {
+    var rows = parseRows(html);
+    assert.strictEqual(rows.length, 1);
+    if (where === 'afterbegin') grid.children.unshift(rows[0]);
+    else grid.children.push(rows[0]);
+  };
+  grid.querySelector = function (selector) {
+    if (selector === '.gr.focus') return grid.children.filter(function (r) { return hasClass(r, 'focus'); })[0] || null;
+    return null;
+  };
+  var guide = api.guide, start = 1800000000000;
+  guide.open = true;
+  guide.start = start;
+  guide.at = start + 60000;
+  guide.list = [0, 1, 2, 3].map(function (i) { return { id: 'tv:' + i, name: 'Channel ' + i }; });
+  guide.byDay['tv:1'] = { sample: [
+    { title: 'One', start: start, end: start + 1800000 },
+    { title: 'Two', start: start + 1800000, end: start + 3600000 }
+  ] };
+  api.renderGuide();
+  assert.ok(hasClass(h.$('guide'), 'light-fill'), 'the default guide uses dark text on a light selection');
+  var original = grid.children, retained = original[1];
+  api.guideKey(h.KEY.down);
+  assert.strictEqual(grid.children, original, 'moving within the rows keeps the existing elements');
+  assert.ok(hasClass(grid.children[1], 'focus') && !hasClass(grid.children[0], 'focus'));
+  assert.strictEqual(grid.children[1].querySelector('.gc.focus').getAttribute('data-s'), String(start));
+  api.guideKey(h.KEY.right);
+  assert.strictEqual(draws, 1, 'moving to the next programme in view keeps the cells');
+  assert.strictEqual(grid.children[1].querySelector('.gc.focus').getAttribute('data-s'), String(start + 1800000));
+  api.guideKey(h.KEY.down);
+  assert.ok(hasClass(grid.children[2].querySelector('.gc.none'), 'focus'), 'a channel with no listings still has a highlight');
+  api.guideKey(h.KEY.down);
+  assert.strictEqual(draws, 1, 'scrolling keeps the visible rows');
+  assert.strictEqual(grid.children[0], retained);
+  assert.deepEqual(grid.children.map(function (r) { return r.getAttribute('data-g'); }), ['1', '2', '3']);
+  assert.ok(hasClass(grid.children[2], 'focus'));
+  api.guideKey(h.KEY.up);
+  api.guideKey(h.KEY.up);
+  api.guideKey(h.KEY.up);
+  assert.strictEqual(grid.children[1], retained);
+  assert.deepEqual(grid.children.map(function (r) { return r.getAttribute('data-g'); }), ['0', '1', '2']);
+  assert.strictEqual(grid.children.filter(function (r) { return hasClass(r, 'focus'); }).length, 1);
+  assert.ok(hasClass(grid.children[0], 'focus'));
+  h.layout = function () { return { tileHighlight: '#1c4f82' }; };
+  api.renderGuide();
+  assert.ok(hasClass(h.$('guide'), 'custom-fill'), 'a custom tile highlight replaces the light selection');
+  console.log('  ✓ guide scrolling only inserts the incoming row in either direction');
+
+  // AUROR's tick also redraws its sleep timer's button: paintSleep, stubbed here.
+  var tickWithSleep = new Function('iptv', 'Date', 'document', 'renderNow', 'updateWall', 'paintSleep',
+    block(page, 'renderNow(); updateWall(); paintSleep(); if (!document.hidden) refreshPicture();', '}, 15000)'));
+  var tick = function (iptvApi, date, doc, renderNowFn, updateWallFn) {
+    return tickWithSleep(iptvApi, date, doc, renderNowFn, updateWallFn, noop);
+  };
+  var now = start, clock = { now: function () { return now; } }, renders = 0;
+  api.renderGuide = function () { renders++; };
+  guide.loadedAt = start;
+  guide.open = false;
+  now += api.GUIDE_CACHE_MS - 1;
+  tick(api, clock, { hidden: true }, noop, noop);
+  assert.ok(guide.byDay['tv:1'], 'Back can still reuse the schedule');
+  now++;
+  tick(api, clock, { hidden: true }, noop, noop);
+  assert.deepEqual(guide.byDay, {});
+  assert.deepEqual(guide.days, {});
+  assert.strictEqual(guide.loadedAt, 0);
+  assert.strictEqual(renders, 0, 'no redraw while closed');
+  guide.open = true;
+  guide.loadedAt = start;
+  guide.days.old = 'done';
+  tick(api, clock, { hidden: true }, noop, noop);
+  assert.deepEqual(guide.days, {});
+  assert.ok(guide.loadedAt && guide.loadedAt !== start);
+  assert.strictEqual(renders, 1, 'the open guide refreshes');
+
+  // Radio always keeps playing behind the guide; TV follows layout.guideOverlay.
+  var lay = { guideOverlay: false };
+  h.layout = function () { return lay; };
+  api.player.open = false;
+  assert.strictEqual(api.keepBehindGuide(), false, 'closed player does not keep behind guide');
+  api.player.open = true;
+  api.player.items = [{ id: 'tv:1', name: 'TV 1' }, { id: 'rad:1', name: 'Radio 1', radio: true }];
+  api.player.idx = 0;
+  fakeStream.state.radio = false;
+  assert.strictEqual(api.keepBehindGuide(), false, 'TV respects guideOverlay off');
+  lay.guideOverlay = true;
+  assert.strictEqual(api.keepBehindGuide(), true, 'TV keeps playing when guideOverlay is on');
+  lay.guideOverlay = false;
+  api.player.idx = 1;
+  assert.strictEqual(api.keepBehindGuide(), true, 'tagged radio keeps playing with guideOverlay off');
+  api.player.idx = 0;
+  fakeStream.state.radio = true;
+  assert.strictEqual(api.keepBehindGuide(), true, 'audio-only stream detected as radio keeps playing with guideOverlay off');
+  api.player.open = false;
+  fakeStream.state.radio = false;
+  console.log('  ✓ keepBehindGuide keeps radio playing even when guideOverlay is off');
+
+  // Configurable guide filter tabs: order, hiding, and fallback when all hidden.
+  var sampleAll = [
+    { id: 'tv:1', name: 'BBC One', group: 'UK', radio: false },
+    { id: 'rad:1', name: 'BBC Radio 1', group: 'Dance', radio: true }
+  ];
+  lay.guideTabOrder = [];
+  lay.guideTabHidden = [];
+  assert.deepEqual(api.guideGroupsOf(sampleAll), ['', '~radio', 'UK', 'Dance'], 'default guide tab order');
+  assert.strictEqual(api.guideTabName(''), 'All');
+  assert.strictEqual(api.guideTabName('~radio'), 'Radio');
+  lay.guideTabOrder = ['~radio', '~all'];
+  assert.deepEqual(api.guideGroupsOf(sampleAll), ['~radio', '', 'UK', 'Dance'], 'Radio moved ahead of All');
+  lay.guideTabHidden = ['~all', 'Dance'];
+  assert.deepEqual(api.guideGroupsOf(sampleAll), ['~radio', 'UK'], 'hidden tabs omitted while respecting order');
+  lay.guideTabHidden = ['~all', '~radio', 'UK', 'Dance'];
+  assert.deepEqual(api.guideGroupsOf(sampleAll), ['~radio', '', 'UK', 'Dance'], 'hiding every tab falls back to keeping all tabs');
+  lay.guideTabOrder = [];
+  lay.guideTabHidden = [];
+  console.log('  ✓ guideGroupsOf respects guideTabOrder, guideTabHidden, and all-hidden fallback');
+
+  guide.open = false;
+  api.player.open = true;
+  api.player.idx = 0;
+  h.KEY.info = 457;
+  api.playerKey(h.KEY.info);
+  assert.strictEqual(api.player.bandTimer.delay, 5000);
+  assert.strictEqual(h.$('band').className, 'station');
+  lay.playbackBanner = 'black';
+  fakeStream.state.paused = true;
+  api.playerKey(h.KEY.info);
+  assert.strictEqual(h.$('band').className, 'station black');
+  var pausedTimer = api.player.bandTimer;
+  assert.strictEqual(pausedTimer.delay, 30000);
+  api.renderBand();
+  assert.strictEqual(api.player.bandTimer, pausedTimer, 'status updates leave the timeout alone');
+  pausedTimer.fn();
+  assert.strictEqual(h.$('player').className, '');
+  assert.strictEqual(fakeStream.state.paused, true);
+  fakeStream.state.paused = false;
+  api.player.failed = true;
+  api.playerKey(h.KEY.info);
+  assert.strictEqual(h.$('player').className, 'band');
+  assert.strictEqual(api.player.bandTimer.delay, 30000);
+  api.player.bandTimer.fn();
+  assert.strictEqual(h.$('player').className, '');
+  api.player.failed = false;
+  api.playerKey(h.KEY.info);
+  assert.strictEqual(api.player.bandTimer.delay, 5000);
+  api.playerKey(h.KEY.up);
+  var held = timers[timers.length - 1];
+  assert.strictEqual(held.delay, 600);
+  api.playerKeyUp(h.KEY.down);
+  assert.ok(!held.cancelled, 'unrelated releases leave the held key alone');
+  api.playerKeyUp(h.KEY.up);
+  var tap = timers[timers.length - 1];
+  assert.ok(held.cancelled);
+  assert.strictEqual(tap.delay, 180);
+  api.playerKey(h.KEY.up);
+  assert.ok(tap.cancelled);
+  api.playerKey(h.KEY.up);
+  api.playerKeyUp(h.KEY.up);
+  assert.deepEqual(starts, []);
+  timers[timers.length - 1].fn();
+  assert.deepEqual(starts, ['rad:1'], 'only the final selection starts');
+  api.playerKey(h.KEY.down);
+  timers[timers.length - 1].fn();
+  api.playerKeyUp(h.KEY.down);
+  assert.deepEqual(starts, ['rad:1', 'tv:1'], 'without keyup, the fallback still tunes');
+  console.log('  ✓ single taps, repeated steps and missing key releases');
+})();
+
+console.log('ALL test-home-iptv-seam.js assertions passed!\n');

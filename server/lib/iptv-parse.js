@@ -103,12 +103,42 @@ function parseAttrs(s) {
   return out;
 }
 
+// A radio station, as playlists mark one: Kodi's radio="true", or tvg-type="radio".
+function isRadio(attrs) {
+  return /^(true|1|yes)$/i.test(attrs.radio || '') || /^radio$/i.test(attrs['tvg-type'] || '');
+}
+
+function isExplicitNotRadio(attrs) {
+  return /^(false|0|no)$/i.test(attrs.radio || '');
+}
+
+var AUDIO_EXT = /\.(mp3|aac|aacp|ogg|oga|opus|flac|m4a|pls|wav)(\?|$)/i;
+var RADIO_GROUP = /\bradio\b/i;
+var RADIO_NAME = /(?:^|[\s\-_\/(])radio(?:\b|\d)/i;
+var RADIO_ID = /radio/i;
+var RADIO_TV_NAME = /\b(tv|television|vision|video)\b/i;
+var RADIO_TV_ID = /tv\./i;
+
+// Fallback radio detection for playlists that omit radio="true" / tvg-type="radio"
+// (such as Free-TV UK's BBC Radio entries).
+function detectRadio(e) {
+  if (e.radio) return true;
+  if (e.notRadio) return false;
+  if (AUDIO_EXT.test(e.url || '')) return true;
+  var name = e.name || '';
+  var tvgId = e.tvgId || '';
+  if (RADIO_TV_NAME.test(name) || RADIO_TV_ID.test(tvgId)) return false;
+  if (RADIO_GROUP.test(e.group || '')) return true;
+  if (RADIO_NAME.test(name) || RADIO_ID.test(tvgId)) return true;
+  return false;
+}
+
 var NOT_LIVE = /\/(movie|movies|series)\//i;
 var NOT_LIVE_EXT = /\.(mp4|mkv|avi|mov|wmv|m4v)(\?|$)/i;
 
 /*
  * An M3U reader. onEntry gets { name, group, tvgId, tvgName, logo, number,
- * shift, url, headers, drm }; headers and drm mark channels a <video> cannot
+ * shift, url, headers, drm, radio }; radio marks a radio station; headers and drm mark channels a <video> cannot
  * play (it sends no User-Agent or Referer of its own, and LG's engine has
  * no licence path for these). Films and series in the live list are left
  * out. Header guide links go to onGuide.
@@ -152,7 +182,9 @@ M3uReader.prototype.line = function (line) {
       number: p.attrs['tvg-chno'] || p.attrs['channel-number'] || p.attrs['tvg-num'] || '',
       shift: parseFloat(p.attrs['tvg-shift']) || 0,
       headers: false,
-      drm: false
+      drm: false,
+      radio: isRadio(p.attrs),
+      notRadio: isExplicitNotRadio(p.attrs)
     };
     return;
   }
@@ -171,7 +203,8 @@ M3uReader.prototype.line = function (line) {
   }
   if (t.charAt(0) === '#') return;
   // A URL line: the entry it ends, or a bare URL with no #EXTINF.
-  var e = this.pending || { name: '', group: '', tvgId: '', tvgName: '', logo: '', number: '', shift: 0, headers: false, drm: false };
+  /** @type {any} */
+  var e = this.pending || { name: '', group: '', tvgId: '', tvgName: '', logo: '', number: '', shift: 0, headers: false, drm: false, radio: false, notRadio: false };
   this.pending = null;
   var url = t;
   var bar = url.indexOf('|');
@@ -183,10 +216,14 @@ M3uReader.prototype.line = function (line) {
   if (!/^(https?|rtmp|rtsp|udp|rtp|mms):\/\//i.test(url)) { this.dropped++; return; }
   if (NOT_LIVE.test(url) || NOT_LIVE_EXT.test(url)) { this.dropped++; return; }
   if (!/^https?:\/\//i.test(url)) e.unsupported = true;
+  // Webpage links (e.g. YouTube live pages in public M3U lists) are HTML, not playable streams.
+  else if (/^https?:\/\/(?:[^\/]+\.)?(?:youtube\.com|youtu\.be|twitch\.tv|dailymotion\.com|vimeo\.com)(?:\/|$)/i.test(url)) e.unsupported = true;
   e.url = url;
   // Nothing of the URL becomes a name: its path can be the account's token.
   if (++this.count > LIMITS.entries) throw LimitError('limit-entries');
   if (!e.name) e.name = e.tvgName || 'Channel ' + (e.number || this.count);
+  if (detectRadio(e)) e.radio = true;
+  delete e.notRadio;
   this.onEntry(e);
 };
 
@@ -297,8 +334,37 @@ function xtreamAccount(doc) {
     maxConnections: parseInt(u.max_connections, 10) || null,
     activeConnections: parseInt(u.active_cons, 10) || 0,
     trial: String(u.is_trial) === '1',
-    formats: formats.map(String).filter(function (f) { return /^(m3u8|ts|rtmp)$/.test(f); })
+    formats: formats.map(String).filter(function (f) { return /^(m3u8|ts|rtmp)$/.test(f); }),
+    utcOffset: xtreamUtcOffset(doc.server_info)
   };
+}
+
+/*
+ * The panel's clock against UTC, in minutes, from its own time and timestamp:
+ * an archive address names its start in the panel's local time. null when
+ * the panel does not say. Rounded to the quarter hour, as time zones are.
+ */
+function xtreamUtcOffset(si) {
+  if (!si || typeof si !== 'object') return null;
+  var ts = parseInt(si.timestamp_now, 10);
+  var m = /^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)(?::(\d\d))?$/.exec(String(si.time_now || ''));
+  if (!(ts > 0) || !m) return null;
+  var local = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
+  var off = Math.round((local - ts * 1000) / 900000) * 15;
+  return Math.abs(off) <= 14 * 60 ? off : null;
+}
+
+/*
+ * A programme from a channel's archive (catch-up), as an Xtream panel serves
+ * it: /timeshift/user/pass/minutes/YYYY-MM-DD:HH-MM/stream.ext, the start in
+ * the panel's local time. Minutes are the address's smallest step.
+ */
+function xtreamArchiveUrl(server, user, pass, streamId, startMs, minutes, utcOffset, ext) {
+  var d = new Date(startMs + (utcOffset || 0) * 60000);
+  var two = function (n) { return (n < 10 ? '0' : '') + n; };
+  var at = d.getUTCFullYear() + '-' + two(d.getUTCMonth() + 1) + '-' + two(d.getUTCDate()) + ':' + two(d.getUTCHours()) + '-' + two(d.getUTCMinutes());
+  return String(server).replace(/\/+$/, '') + '/timeshift/' + encodeURIComponent(user) + '/' + encodeURIComponent(pass) + '/' +
+    Math.max(1, Math.ceil(minutes)) + '/' + at + '/' + streamId + '.' + (ext === 'ts' ? 'ts' : 'm3u8');
 }
 
 // The output a <video> can take: HLS where the panel allows it.
@@ -470,7 +536,13 @@ XmltvReader.prototype.scan = function (final) {
       this.channels++;
       var names = [], re = /<display-name(\s[^>]*)?>([\s\S]*?)<\/display-name\s*>/g, m;
       while ((m = re.exec(body)) && names.length < 8) names.push(xmlText(m[2]).replace(/^\s+|\s+$/g, ''));
-      this.onChannel({ id: attrs.id || '', names: names });
+      var channel = { id: attrs.id || '', names: names };
+      var icon = /<icon\s[^>]*>/i.exec(body);
+      if (icon) {
+        var src = xmlAttrs(icon[0]).src;
+        if (safeDerivedUrl(src)) channel.icon = src;
+      }
+      this.onChannel(channel);
     } else {
       this.programmes++;
       this.onProgramme({
@@ -488,10 +560,210 @@ XmltvReader.prototype.scan = function (final) {
 };
 
 // Ids and names compared loosely: case, spaces, dots and "HD" set aside.
+/*
+ * Search's own folding: lower case, accents off, so "malmo" finds "Malmö FF"
+ * and "Malmö" finds "MALMO".
+ */
+var FOLD = { a: /[\u00e0-\u00e5]/g, e: /[\u00e8-\u00eb]/g, i: /[\u00ec-\u00ef]/g, o: /[\u00f2-\u00f6\u00f8]/g, u: /[\u00f9-\u00fc]/g,
+  c: /\u00e7/g, n: /\u00f1/g, y: /[\u00fd\u00ff]/g, ae: /\u00e6/g, ss: /\u00df/g };
+function fold(s) {
+  s = String(s || '').toLowerCase();
+  // Most names have no accents, and a search folds every one of a playlist's 50,000.
+  if (!/[\u00c0-\u00ff]/.test(s)) return s;
+  for (var k in FOLD) if (FOLD.hasOwnProperty(k)) s = s.replace(FOLD[k], k);
+  return s;
+}
+
+/*
+ * An event channel: providers of sport name a channel after the one event it
+ * carries, with its start, and rename it for the next. The shapes read, each
+ * seen in a Nordic provider's list:
+ *   "18:00 Nashville - Ottawa | NHL 11/30 [Viaplay SE]"       (month/day)
+ *   "Mosconi Cup @ Nov 30 7:00 PM :Viaplay SE 07"
+ *   "LIVE | CAGLIARI - MILAN | Mon 30 Nov 20:35 CET (SE) | ... | SE: PLAY+ PPV 9"
+ *   "SE: PRIME PPV 7 - COMMANDERS VS. DOLPHINS | Sun 16 Nov 14:57 | ..."
+ *   "Bundesliga 01x: Bayern Munich vs. SC Paderborn 07 | Friday, 04 December 2026 19:30"
+ * A time with no zone named is in the zone given (minutes east of UTC), which
+ * the owner sets, or without one the TV's own; a date with no year is the
+ * one nearest now. The LIVE, NEXT and ENDED some names start with are as old as
+ * the playlist, so the start alone says what is on. { title, start } or null.
+ */
+var MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+var ZONES = { UTC: 0, GMT: 0, WET: 0, BST: 60, WEST: 60, CET: 60, CEST: 120, EET: 120, EEST: 180, MSK: 180,
+  EST: -300, EDT: -240, CST: -360, CDT: -300, MST: -420, MDT: -360, PST: -480, PDT: -420, AEST: 600, AEDT: 660 };
+// North America's zones as they are written all year: standard time, and an hour on in summer.
+var ZONES_US = { ET: -300, CT: -360, MT: -420, PT: -480 };
+
+// Summer time in the United States and Canada: from March's second Sunday to November's first.
+function usSummer(year, month, day) {
+  if (month < 2 || month > 10) return false;
+  if (month > 2 && month < 10) return true;
+  var first = new Date(Date.UTC(year, month, 1)).getUTCDay();
+  var sunday = 1 + (7 - first) % 7 + (month === 2 ? 7 : 0);
+  return month === 2 ? day >= sunday : day < sunday;
+}
+
+// A zone's name as minutes east of UTC on a date, or undefined for one not known.
+function zoneOf(name, year, month, day) {
+  if (ZONES.hasOwnProperty(name)) return ZONES[name];
+  if (ZONES_US.hasOwnProperty(name)) return ZONES_US[name] + (usSummer(year, month, day) ? 60 : 0);
+  return undefined;
+}
+var EVENT_CLOCK_RE = /^(\d{1,2}):(\d{2}) (.+?) (\d{1,2})\/(\d{1,2})(?: ?\[[^\]]*\])?$/;
+var EVENT_AT_RE = /^(.*?) ?@ ?([A-Za-z]{3})[a-z]* (\d{1,2}),? (\d{1,2}):(\d{2}) ?([AP]M)?(?: ([A-Z]{2,4}))?(?: ?:.*)?$/;
+var EVENT_DATE_RE = /^(?:[A-Za-z]+,? )?(\d{1,2}) ([A-Za-z]{3})[a-z]*\.?(?: (\d{4}))? (\d{1,2}):(\d{2})(?: ([A-Z]{2,4})\b)?/;
+
+// zone: a zone's name from the channel's own name, minutes east of UTC, or undefined for the TV's own time.
+function eventTime(now, year, month, day, hour, minute, zone) {
+  if (!(month >= 0 && month < 12) || !(day >= 1 && day <= 31) || !(hour >= 0 && hour <= 23) || !(minute >= 0 && minute <= 59)) return 0;
+  function at(y) {
+    var east = typeof zone === 'string' ? zoneOf(zone, y, month, day) : zone;
+    return east === undefined ? new Date(y, month, day, hour, minute).getTime() : Date.UTC(y, month, day, hour, minute) - east * 60000;
+  }
+  if (year) return at(year);
+  var y0 = new Date(now).getFullYear(), best = 0;
+  [y0 - 1, y0, y0 + 1].forEach(function (y) {
+    var t = at(y);
+    if (!best || Math.abs(t - now) < Math.abs(best - now)) best = t;
+  });
+  return best;
+}
+
+function eventTitle(s) {
+  s = String(s || '').replace(/\s*\|\s*/g, ' · ').replace(/\s+(?:FHD|UHD|HD|SD|4K|HEVC)$/i, '').replace(/^[\s\-:·]+|[\s\-:·]+$/g, '');
+  return /^no event\b/i.test(s) ? '' : clip(s, 120);
+}
+
+function eventOf(name, now, zone) {
+  function named(z) { return z && zoneOf(z, 2000, 0, 1) !== undefined ? z : zone; }
+  name = String(name || '').replace(/\s+/g, ' ').replace(/^ | $/g, '');
+  if (name.length < 8 || name.length > 300) return null;
+  var m = EVENT_CLOCK_RE.exec(name), title = '', start = 0;
+  if (m) {
+    // Month first, as these lists write it; a first number over 12 can only be the day.
+    var a = +m[4], b = +m[5];
+    start = a > 12 ? eventTime(now, 0, b - 1, a, +m[1], +m[2], zone) : eventTime(now, 0, a - 1, b, +m[1], +m[2], zone);
+    title = eventTitle(m[3]);
+  } else if ((m = EVENT_AT_RE.exec(name))) {
+    var hour = +m[4];
+    // "14:00 PM" is written too: only an hour under 12 is moved by it.
+    if (m[6] === 'PM' && hour < 12) hour += 12;
+    else if (m[6] === 'AM' && hour === 12) hour = 0;
+    start = eventTime(now, 0, MONTHS[m[2].toLowerCase()], +m[3], hour, +m[5], named(m[7]));
+    // "Viaplay SE Event 08 Nordic:Generation xG": the slot's own name goes.
+    title = eventTitle(m[1].replace(/^.*\bEvent \d+[^:]*:\s*/i, ''));
+  } else if (name.indexOf('|') !== -1) {
+    var parts = name.split('|').map(function (p) { return p.replace(/^ +| +$/g, ''); });
+    for (var i = 0; i < parts.length && !start; i++) {
+      var d = EVENT_DATE_RE.exec(parts[i]);
+      if (!d) continue;
+      start = eventTime(now, d[3] ? +d[3] : 0, MONTHS[d[2].toLowerCase()], +d[1], +d[4], +d[5], named(d[6]));
+      var first = /^(LIVE|NEXT|ENDED)$/i.test(parts[0]) ? 1 : 0;
+      if (i <= first) return null;
+      title = eventTitle(parts[first].replace(/^.*\bPPV ?\d+ ?- ?/i, '').replace(/^.{0,40}?\b\d{2}[^\w\s:]+: ?/, ''));
+    }
+  }
+  return start && title ? { title: title, start: start } : null;
+}
+
+// Keep quality and time-shift marks for the first pass (BBC Two vs BBC Two HD).
+function guideName(s) {
+  return String(s || '').toLowerCase().replace(/\s+/g, '');
+}
+
+// Keep these broadcast aliases out of playlist identity and group matching.
+function guideAlias(s) {
+  return guideName(s).replace(/^u(?:&|and)(dave(?:javu)?|drama|eden|w|yesterday|gold|alibi)(?=(?:hd|sd)?(?:\+1)?$)/, 'u&$1')
+    .replace(/^channel5(?=(?:hd|sd)?(?:\+1)?$)/, '5')
+    .replace(/^(u&[a-z]+|5)(hd|sd)(\+1)?$/, '$1 $2$3');
+}
+
 function normalise(s) {
   return String(s || '').toLowerCase().replace(/&amp;/g, '&').replace(/\b(hd|fhd|uhd|4k|sd)\b/g, '')
     .replace(/[^a-z0-9]+/g, '');
 }
+
+/*
+ * The picture quality a provider's name claims: 'uhd', 'fhd', 'hd', 'sd', or
+ * '' where it names none. Small capitals (ᴴᴰ, ᶠᴴᴰ) count as their
+ * letters; the best of several marks ("HD/4K") is the one taken.
+ */
+var QUALITIES = ['uhd', 'fhd', 'hd', 'sd'];
+// Marks that stand beside a quality, or alone: "FHD RAW", "ᴿᴬᵂ".
+var EXTRA_MARKS = ['raw', 'hevc', 'hdr'];
+var SMALL_CAPS = { '\u1d30': 'd', '\u1d34': 'h', '\u1d37': 'k', '\u1d41': 'u', '\u1d48': 'd', '\u1da0': 'f', '\u1d4f': 'k', '\u1d58': 'u',
+  '\u02b0': 'h', '\u02e2': 's', '\u2074': '4', '\u2078': '8',
+  '\u1d3f': 'r', '\u1d2c': 'a', '\u1d42': 'w', '\u02b3': 'r', '\u1d43': 'a', '\u02b7': 'w', '\u1d31': 'e', '\u2c7d': 'v', '\u1d49': 'e', '\u1d5b': 'v', '\u1d9c': 'c' };
+var QUALITY_RES = {
+  uhd: /(?:^|[^a-z0-9])(?:uhd|4k|8k|2160p|4320p)(?![a-z0-9])/,
+  fhd: /(?:^|[^a-z0-9])(?:fhd|full ?hd|1080[pi])(?![a-z0-9])/,
+  hd: /(?:^|[^a-z0-9])(?:hd|720p)(?![a-z0-9])/,
+  sd: /(?:^|[^a-z0-9])(?:sd|lq|576[pi]|480[pi])(?![a-z0-9])/,
+  // Only at the end, or before other marks: "WWE Raw Talkers" is a programme.
+  raw: /(?:^|[^a-z0-9])raw(?:[^a-z0-9]+(?:uhd|fhd|hd|sd|4k|8k|hevc|hdr|[hx]\.?26[45]|\d{2,3} ?fps))*[^a-z0-9]*$/,
+  hevc: /(?:^|[^a-z0-9])(?:hevc|[hx]\.?265)(?![a-z0-9])/,
+  hdr: /(?:^|[^a-z0-9])hdr(?:10)?(?![a-z0-9])/
+};
+function markText(name) {
+  return String(name || '').replace(/[\u02b0-\u02ff\u1d2c-\u1d6a\u1d9c-\u1dbf\u2070-\u209f\u2c7d]+/g, function (run) {
+    return ' ' + run.split('').map(function (ch) { return SMALL_CAPS[ch] || '_'; }).join('') + ' ';
+  }).toLowerCase();
+}
+function qualityIn(s) {
+  for (var i = 0; i < QUALITIES.length; i++) if (QUALITY_RES[QUALITIES[i]].test(s)) return QUALITIES[i];
+  return '';
+}
+function quality(name) { return qualityIn(markText(name)); }
+// Every mark to filter by: the one quality, then RAW, HEVC and HDR where named.
+function marks(name) {
+  var s = markText(name), ql = qualityIn(s);
+  return (ql ? [ql] : []).concat(EXTRA_MARKS.filter(function (m) { return QUALITY_RES[m].test(s); }));
+}
+
+/*
+ * A radio station's sound format from Radio Browser's codec: 'mp3', 'aac'
+ * (AAC+ too), 'ogg' or 'flac', or '' where it is unknown or another. A
+ * station with a picture has two ("AAC,H.264"): the sound is the first.
+ */
+var CODECS = ['mp3', 'aac', 'ogg', 'flac'];
+function codec(s) {
+  var c = String(s || '').split(',')[0].replace(/[^a-z0-9]/gi, '').toLowerCase();
+  return CODECS.indexOf(c) === -1 ? '' : c;
+}
+// The marks to filter a station by: its format, and 'hq' from 192 kbps up.
+function soundMarks(format, bitrate) {
+  return (format ? [format] : []).concat(bitrate >= 192 ? ['hq'] : []);
+}
+
+
+/*
+ * A name without what providers put round it, folded: the tier or country
+ * before it ("VIP: ", "UK| ") and the marks after ("\u1d34\u1d30", "HEVC HD"), so that
+ * every copy of a channel sorts under one name.
+ */
+var BARE_TAIL = /[\s\/|:&-]+(?:u?hd|fhd|sd|lq|[48]k|hevc|[hx]\.?26[45]|raw|hdr|\d{2,3} ?fps|\d{3,4}[pi])$/;
+function bareName(name) {
+  var s = String(name || '')
+    .replace(/[\u00b2\u00b3\u00b9\u02b0-\u02ff\u1d2c-\u1d6a\u1d9c-\u1dbf\u2070-\u209f\u2190-\u21ff\u24b6-\u24e9\u25a0-\u27bf\u2b00-\u2bff\u2c7d]+/g, ' ')
+    .replace(/^\s*(?!\d{1,2}:\d{2}\b)(\[[^\]]{1,8}\]|[A-Z0-9+]{2,6}\s*[:|\u2022-])\s*/, '');
+  s = fold(s).replace(/[\s&|:]+$/, '');
+  while (BARE_TAIL.test(s)) s = s.replace(BARE_TAIL, '');
+  return s.replace(/\s+/g, ' ').replace(/^ | $/g, '');
+}
+
+/*
+ * The country or tier a provider files a group under: "UK" of "UK| SPORT",
+ * or '' where the group names none.
+ */
+function regionOf(group) {
+  var m = /^\s*([^|]{1,14}?)\s*\|/.exec(String(group || ''));
+  return m ? m[1].toUpperCase() : '';
+}
+
+// The marks a typed word asks for: "4k" finds a channel marked only in small capitals.
+var WORD_MARKS = { '4k': 'uhd', '8k': 'uhd', uhd: 'uhd', '2160p': 'uhd', fhd: 'fhd', '1080p': 'fhd', hd: 'hd', '720p': 'hd', sd: 'sd',
+  raw: 'raw', hevc: 'hevc', h265: 'hevc', 'h.265': 'hevc', x265: 'hevc', hdr: 'hdr' };
+function wordMark(word) { return WORD_MARKS.hasOwnProperty(word) ? WORD_MARKS[word] : ''; }
 
 /*
  * Which guide channel each wanted channel takes: its epgId exactly, then a
@@ -502,11 +774,39 @@ function matchGuide(wanted, guide) {
   var out = {};
   wanted.forEach(function (w) {
     if (w.epgId && guide.ids[w.epgId]) { out[w.key] = w.epgId; return; }
-    var tries = [normalise(w.epgId), normalise(w.name)];
+    var exact = guide.names && guide.names[guideName(w.name)];
+    if (exact && exact.length === 1) { out[w.key] = exact[0]; return; }
+    var alias = guide.aliases && guide.aliases[guideAlias(w.name)];
+    if (alias && alias.length === 1) { out[w.key] = alias[0]; return; }
+    var tries = [normalise(w.epgId), normalise(w.name), normalise(guideAlias(w.name))];
     for (var i = 0; i < tries.length; i++) {
       var hit = tries[i] && guide.byNorm[tries[i]];
       if (hit && hit.length === 1) { out[w.key] = hit[0]; return; }
     }
+  });
+  return out;
+}
+
+/*
+ * Other entries in one guide for a channel matched, or left unmatched for
+ * having several: epgshare01's UK guide lists Channel.5.uk with no programmes
+ * and Channel.5.HD.uk with them. Only IDs that are the same apart from quality
+ * marks count, never two channels that share a display name.
+ */
+function guideVariants(wanted, guide, map) {
+  var out = {};
+  wanted.forEach(function (w) {
+    var first = map[w.key], list = [];
+    [normalise(w.epgId), normalise(w.name), normalise(guideAlias(w.name))].forEach(function (n) {
+      (n && guide.byNorm[n] || []).forEach(function (id) {
+        if (id !== first && list.indexOf(id) === -1) list.push(id);
+      });
+    });
+    if (!list.length) return;
+    var family = normalise(first || list[0]);
+    if (!first && list.some(function (id) { return normalise(id) !== family; })) return;
+    list = list.filter(function (id) { return normalise(id) === family; });
+    if (list.length) out[w.key] = list;
   });
   return out;
 }
@@ -586,7 +886,16 @@ function safeDerivedUrl(u) {
   return !/^https?:\/\/[^\/?#]*@/i.test(u);
 }
 
+/*
+ * Image hosts' "not available" pictures, sent with a 200 in place of a logo:
+ * imgur's "Content not viewable in your region" in the UK, 336 x 478, the same
+ * for every channel. By size and SHA-1, so a saved file is hashed only when its
+ * size matches (lib/iptv-worker drops them as it fetches, lib/iptv as it serves).
+ */
+var PLACEHOLDER_LOGOS = [{ bytes: 34641, sha1: '00fbf8d23d0e9549798383179c9b0eae5d653f9f' }];
+
 module.exports = {
+  PLACEHOLDER_LOGOS: PLACEHOLDER_LOGOS,
   LIMITS: LIMITS,
   LimitError: LimitError,
   LineSplitter: LineSplitter,
@@ -596,11 +905,26 @@ module.exports = {
   XmltvReader: XmltvReader,
   xtreamAccount: xtreamAccount,
   xtreamExtension: xtreamExtension,
+  xtreamUtcOffset: xtreamUtcOffset,
+  xtreamArchiveUrl: xtreamArchiveUrl,
   maybeBase64: maybeBase64,
   unescapeXml: unescapeXml,
   xmltvTime: xmltvTime,
   normalise: normalise,
+  fold: fold,
+  quality: quality,
+  marks: marks,
+  bareName: bareName,
+  regionOf: regionOf,
+  wordMark: wordMark,
+  MARKS: QUALITIES.concat(EXTRA_MARKS, CODECS, ['hq']),
+  codec: codec,
+  soundMarks: soundMarks,
+  eventOf: eventOf,
+  guideName: guideName,
+  guideAlias: guideAlias,
   matchGuide: matchGuide,
+  guideVariants: guideVariants,
   urlDigest: urlDigest,
   entryHint: entryHint,
   carryKeys: carryKeys,

@@ -2,6 +2,16 @@
 
 The **System** tab, `/?tab=advanced` (called Advanced before 0.133), surfaces system settings that LG places several menus deep. Settings are grouped by category and appear only on TV models that support them. On the TV itself, they are located under **System**.
 
+## Glasshouse Settings
+
+![Glasshouse Settings picker on the System tab](../screenshots/advanced-settingsbar.png)
+
+On webOS 4 to 10 (where Glasshouse's remote key filter can intercept the Settings button), **Glasshouse Settings** can replace LG's quick settings strip with a simple side drawer over the picture: picture mode, panel brightness, energy saving, reduce blue light (eye comfort), sound out, sleep timer and screen off, plus a button at the bottom to open LG's full Settings app. Hold the remote's Settings button at any time to open LG's Settings directly. Glasshouse Settings can also be assigned to any other button on the [Remote](remote.md) tab.
+
+**Transparent bars** on the [Home tab](home.md#home-customisation) also applies to this drawer.
+
+![Glasshouse Settings drawer over HDMI 4 on an LG C2 (webOS 9.2.2) with Panel brightness selected](../screenshots/settings-bar.jpg)
+
 ## Power and standby
 
 ![Power and standby: Quick Boot, Stay connected when off, Always Ready, Nightly power-down and Wake-on-LAN](../screenshots/advanced-power.png)
@@ -27,6 +37,10 @@ When **Nightly refresh reboot** is enabled, Glasshouse adjusts the TV's in-memor
 ### Quick Boot
 
 Switching off puts the TV into a light sleep rather than shutting it down completely, so it starts up faster. LG calls this Quick Start+.
+
+### Bluetooth off while the TV is off
+
+Experimental, off by default, and offered on webOS 11 with Quick Boot on. On some TVs, LG's own Bluetooth services don't answer when the TV goes to sleep, so the TV restarts instead, and later starts from cold with LG's Home ([#1995](https://github.com/rorygallagher2024/glasshouse/issues/1995)). With this on, Glasshouse stops them as the TV is switched off and starts them again as it comes on. The remote still switches the TV on, with its pointer working straight away. While the TV is off, Bluetooth headphones, soundbars and gamepads are disconnected and can't switch it on, and they reconnect when it comes on.
 
 ### Wake-on-LAN
 
@@ -60,11 +74,23 @@ The TV shows a toast five minutes before a limit and another when it is reached.
 
 The limits are counted by [watch time](metrics.md#watch-time), so they apply only while it is on in the Server tab, and once the TV's clock is set. Time with the screen off or LG's screen saver showing is not counted, and nothing is done while it is off. Switching the TV off needs `allowPower`, which is on unless `config.json` turns it off. A limit set in `config.json` (`screenTime`) that is not in a list is kept and shown.
 
+### Power off when the remote isn't used
+
+Switches the TV off once no button has been pressed on its remote for the time chosen: 30 minutes, 1, 1.5, 2, 3 or 4 hours. It is for a TV left playing after someone falls asleep or goes out, including a music app that never lets the screen saver start. The time counts while the TV is on, with its screen on or off, and starts again when it is switched on.
+
+* A minute before, the TV shows a toast, and any button keeps it on.
+* Any button or a turn of the wheel on the TV's remote counts as use, and so does a command from Glasshouse or Home Assistant. Moving the Magic Remote's pointer does not, as a remote lying on a bed moves it.
+* **Volume buttons count as use:** on unless switched off. Off, the volume and mute buttons do not keep the TV on, so music played with the screen off still stops overnight.
+* **Keep on in Game mode:** on unless switched off. A game console's controller presses nothing on the TV, so while the picture is in Game mode the TV is not switched off, and the time starts again when it leaves Game mode.
+
+It needs the TV's remote to be readable (most TVs) and power actions allowed (`allowPower`), and is separate from the screen saver's [Power off after](screen-savers.md). In `config.json` it is `idlePowerOff`, with `minutes` (1 to 1440, 0 for off), `volumeCounts` and `skipGame`.
+
 ## System updates
 
 ![System updates: Block TV software updates, set to Blocked](../screenshots/advanced-updates.png)
 
 * **Block TV software updates:** Stops the TV installing LG's system updates, which can take away the access Glasshouse runs with. Apps and Glasshouse's own updates are unaffected.
+* **Update apps automatically:** Updates apps from LG's store by themselves, LG's `option.appUpdateMode` set to `auto` (`manual` as LG ships it). LG keeps this switch out of its settings menus. Shown only where the TV has the setting.
 
 ## Display
 

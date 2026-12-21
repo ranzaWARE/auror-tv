@@ -20,7 +20,7 @@ The **Privacy** tab (`/?tab=privacy`) surfaces the TV's telemetry, advertising, 
 
     ---
 
-    Lists every data collection agreement recorded on the TV, grouped by subject, with switches to withdraw consent (persisting across reboots). Accepting new terms is left to LG's own menus.
+    Lists every data collection agreement recorded on the TV, grouped by subject, with switches to withdraw consent (kept off: the server switches one off again if the TV turns it back on, for example at boot). Accepting new terms is left to LG's own menus.
 
 -   **Advertising ID & cookies**
 
@@ -67,7 +67,7 @@ server directly is not blocked.
 
     Adds the hosts that carry LG's platform services and Google push messaging:
 
-    * **What stops working:** The LG ThinQ phone app, the Content Store, firmware updates, LG Channels, Alexa, and LG's search, so [Glasshouse Home's search](home.md#search) is hidden while it blocks it. (To block only firmware updates while keeping platform services, use **Block TV software updates** on the [System tab](advanced.md) instead.)
+    * **What stops working:** The LG ThinQ phone app, the Content Store, firmware updates, LG Channels, Alexa, and LG's search, so [Glasshouse Home's search](home.md#search) is hidden while it blocks it. It also blocks LG from force-pushing promoted stub apps at the network level; to remove those while keeping the Content Store working, use **Remove LG-pushed apps** on the [Apps tab](apps.md#remove-lg-pushed-apps). (To block only firmware updates while keeping platform services, use **Block TV software updates** on the [System tab](advanced.md) instead.)
     * **Google push messaging:** Blocks `mtalk.google.com` and `device-provisioning.googleapis.com`, endpoints listed by Google for Firebase Cloud Messaging. Apps using them may lose push notifications. They stay reachable on **Ads & telemetry**.
     * **Content Store:** Blocks its interface at `app.lgwebostv.com` and recommendations at `lgrecommends.lgappstv.com`, including the TV's country variants such as `de.app.lgwebostv.com`. These stay reachable on **Ads & telemetry**; blocking them prevents the store from opening.
     * **Home and ThinQ:** Also blocks Home's recommendation and configuration services, additional ThinQ IoT, push and OCP hosts, and their documented regional names. Home recommendations, device pairing and smart-home features may stop working.
@@ -89,6 +89,34 @@ server directly is not blocked.
     * **Supported format:** Standard hosts lines (`0.0.0.0`, `127.0.0.1`, `::`, or `::1` followed by a hostname) or one bare domain per line (up to 10,000 domains and 1 MB; lines redirecting to other IPs are skipped).
     * **Combine or replace:** Choose **Your file and Glasshouse's list** to merge the custom list with the active tier, or **Only your file** to block strictly the uploaded domains.
     * **Quick troubleshooting:** Toggle **Block its names** off to test whether a custom domain is breaking an app without deleting the uploaded file.
+
+## Internet connection
+
+Some apps, including AirPlay, can refuse to start when the router blocks
+internet access for the TV. On supported TVs, open **Privacy → Advanced →
+Internet connection** to choose how webOS checks connectivity.
+
+* **LG check** keeps the standard LG check.
+* **Custom check** sends a HEAD request to a public HTTPS address you choose.
+  A 2xx response counts as online. The site sees your public IP address.
+* **Simulate internet access** answers on the TV. Apps see an online status
+  even if the router blocks the TV. This does not grant internet access.
+
+Both alternatives still need a DNS answer for `lgtvonline.lge.com`.
+Some TVs, such as an LG OLED42C24LA on webOS 9.2.2 and an OLED55C22LB on
+webOS 10.3.1, count themselves online as soon as that lookup succeeds, without
+loading the address. They already stay online when the router blocks the
+internet, as long as it answers DNS, so the dashboard explains this instead of
+offering the alternatives.
+Confirmation requires a local response to ConnMan's probe. Some TVs report
+general internet availability rather than a separate HTTP check result.
+Use **Check now** to repeat the test. On the TV, pressing OK on
+**Connection check** activates the next mode immediately, including the
+custom site when you cycle through it. Edit the address in the web dashboard.
+
+![Internet connection modes in the web dashboard](../screenshots/privacy-connection.png)
+
+![Connection check in the TV dashboard](../screenshots/privacy-connection-tv.png)
 
 ## Full tab view
 

@@ -7,6 +7,70 @@ var ha = require('../server/lib/ha');
 
 console.log('Running test-ha.js ...');
 
+(function testTvActivity() {
+  var tv = { powerState: { raw: 'Active', systemOn: true, onReason: 'remoteKey' } };
+  var channel = { name: 'BBC ONE East', programme: { title: 'BBC News' } };
+  var activity = ha.tvActivityState(tv, channel);
+  assert.strictEqual(activity.display_state, 'On');
+  assert.strictEqual(activity.wake_reason, 'Remote key');
+  assert.strictEqual(activity.iptv_channel, 'BBC ONE East');
+  assert.strictEqual(activity.iptv_programme, 'BBC News');
+  assert.strictEqual(ha.tvActivityState(tv, { name: 'BBC ONE East' }).iptv_programme, null);
+  assert.strictEqual(ha.tvActivityState(tv, null).iptv_channel, null);
+  assert.strictEqual(ha.tvActivityState(tv, null).iptv_programme, null);
+  assert.strictEqual(ha.tvActivityState({}, null).wake_reason, null);
+  assert.strictEqual(ha.tvActivityState({}, null).display_state, null);
+  tv.screenSaver = true;
+  assert.strictEqual(ha.tvActivityState(tv, null).display_state, 'Screen Saver');
+  tv.screenSaver = false;
+  tv.powerState.raw = 'Screen Off';
+  assert.strictEqual(ha.tvActivityState(tv, null).display_state, 'Screen off');
+  tv.tvOff = true;
+  assert.strictEqual(ha.tvActivityState(tv, channel).display_state, 'Standby');
+  assert.strictEqual(ha.tvActivityState(tv, channel).iptv_channel, null);
+  tv.powerState = { raw: 'Always Ready', systemOn: false, onReason: 'hdmiCec' };
+  assert.strictEqual(ha.tvActivityState(tv, channel).display_state, 'Always Ready');
+  assert.strictEqual(ha.tvActivityState(tv, channel).wake_reason, 'HDMI CEC');
+
+  var entities = ha.buildEntities({ pfx: 'lgtv' });
+  ['display_state', 'last_wake_reason', 'iptv_channel', 'iptv_programme'].forEach(function (id) {
+    var item = entities.filter(function (ent) { return ent.type === 'sensor' && ent.id === id; })[0];
+    assert.strictEqual(item.payload.state_topic, 'lgtv/telemetry');
+    assert.ok(item.payload.value_template.indexOf('tvActivity') !== -1);
+  });
+  var display = entities.filter(function (e) { return e.id === 'display_state'; })[0].payload;
+  assert.strictEqual(display.device_class, 'enum');
+  assert.deepEqual(display.options, ['On', 'Screen off', 'Screen Saver', 'Always Ready', 'Standby', 'Off', 'Starting up']);
+  var states = require('../server/lib/names').POWER_STATES;
+  Object.keys(states).forEach(function (raw) {
+    var value = ha.tvActivityState({ powerState: { raw: raw } }, null).display_state;
+    assert.strictEqual(value, states[raw].display);
+    assert.ok(display.options.indexOf(value) !== -1);
+  });
+  assert.strictEqual(ha.tvActivityState({ powerState: { raw: 'FutureState' } }, null).display_state, null);
+
+  var cleared = [];
+  function published(player, disabled) {
+    return ha.filterWithholds(ha.buildEntities({ pfx: 'lgtv', universalMediaPlayer: player }), {
+      capabilities: { userEntities: { disabled: disabled } },
+      publishFn: function (topic, value, retained) {
+        if (value === '' && retained) cleared.push(topic);
+      }
+    }).map(function (e) { return e.id; });
+  }
+  var withPlayer = published(true, []);
+  assert.ok(withPlayer.indexOf('media_player') !== -1);
+  var withoutPlayer = published(false, []);
+  var hiddenPlayer = published(true, ['media_player']);
+  ['iptv_channel', 'iptv_programme'].forEach(function (id) {
+    assert.strictEqual(withPlayer.indexOf(id), -1);
+    assert.ok(cleared.indexOf('homeassistant/sensor/lg_tv/' + id + '/config') !== -1);
+    assert.ok(withoutPlayer.indexOf(id) !== -1);
+    assert.ok(hiddenPlayer.indexOf(id) !== -1);
+  });
+  assert.strictEqual(published(false, ['iptv_channel']).indexOf('iptv_channel'), -1);
+})();
+
 // 1. Categories and catalog integrity
 (function testCategoriesIntegrity() {
   assert.strictEqual(Array.isArray(ha.HA_CATEGORIES), true);
@@ -107,10 +171,11 @@ console.log('Running test-ha.js ...');
   assert.strictEqual(picEntity.payload.options.indexOf('Cinema') !== -1, true);
   assert.strictEqual(picEntity.payload.options.indexOf('Game') !== -1, true);
 
-  // TV Speaker + Bluetooth's surround variant adds no option, and
-  // the option sets the setting's key.
+  // Volume service aliases must leave a single choice that sends LG's setting key.
   var outEntity = null;
   baseEntities.forEach(function (e) { if (e.id === 'sound_output') outEntity = e; });
+  assert.strictEqual(outEntity.payload.options.filter(function (o) { return o === 'Bluetooth'; }).length, 1);
+  assert.ok(outEntity.payload.command_template.indexOf('"Bluetooth":"bt_soundbar"') !== -1);
   var btOptions = outEntity.payload.options.filter(function (o) { return o === 'TV Speaker + Bluetooth'; });
   assert.strictEqual(btOptions.length, 1);
   assert.ok(outEntity.payload.command_template.indexOf('"TV Speaker + Bluetooth":"tv_speaker_bluetooth"') !== -1);
@@ -186,6 +251,13 @@ console.log('Running test-ha.js ...');
   assert.strictEqual(!msIds.ambient_light, true, 'hasLightSensor:false withholds ambient_light');
   assert.strictEqual(!msIds.gpu_clock, true, 'hasGpuClock:false withholds gpu_clock');
   assert.strictEqual(msIds.on_timer && msIds.off_timer, true, 'timers not yet read keeps both timer switches');
+
+  // Home Assistant warns about a sensor with a device class and no unit (#2342).
+  getEntities().forEach(function (e) {
+    if (e.type !== 'sensor' || !e.payload.device_class || /^(timestamp|enum|date)$/.test(e.payload.device_class)) return;
+    assert.ok(e.payload.unit_of_measurement, e.id + ' has device class ' + e.payload.device_class + ' and needs a unit');
+  });
+  assert.strictEqual(getEntities().filter(function (e) { return e.id === 'ambient_light'; })[0].payload.unit_of_measurement, 'lx');
 
   // A TV with an On Timer and no Off Timer, once its settings have been read
   var timerIds = {};
@@ -532,7 +604,7 @@ console.log('Running test-ha.js ...');
   assert.strictEqual(live.pausable, false, 'no pausing without the live TV pause setting');
   assert.strictEqual(ha.mediaPlayerState(pub, '', { name: 'TVP 1', pausable: true }).pausable, true);
   assert.strictEqual(idle.pausable, null, 'nothing to say without a channel');
-  assert.strictEqual(live.stoppable, false, 'Internet TV has no stop');
+  assert.strictEqual(live.stoppable, false, 'IPTV has no stop');
   assert.strictEqual(idle.stoppable, null);
   assert.strictEqual(live.app_name, 'IPTV');
   assert.strictEqual(idle.source, 'home', 'the app, when no channel plays');
@@ -548,7 +620,7 @@ console.log('Running test-ha.js ...');
   assert.strictEqual(show.media_position, 600);
   assert.strictEqual(show.media_position_updated_at, Math.round((start + 600000) / 1000));
   assert.strictEqual(ha.mediaPlayerState(pub, 'http://tv:8082/icons/', { name: 'TVP 1', logoUrl: null }).media_image_url, 'http://tv:8082/icons/com.webos.app.home.png');
-  console.log('  ✓ The media player state carries the Internet TV channel as its title, and none without one');
+  console.log('  ✓ The media player state carries the IPTV channel as its title, and none without one');
 })();
 
 (function () {
@@ -584,7 +656,7 @@ console.log('Running test-ha.js ...');
   console.log('  ✓ the Sound Mode selector lists the TV\'s own sound mode row');
 })();
 
-// Internet TV is one more source of the card where there is a lineup, and opens
+// IPTV is one more source of the card where there is a lineup, and opens
 // its guide on Glasshouse Home through its own key, as a channel opens through play_media
 (function () {
   function sources(channels) {
@@ -594,10 +666,16 @@ console.log('Running test-ha.js ...');
   assert.ok(!sources([]).some(function (s) { return s.name === 'IPTV'; }), 'no IPTV source without a lineup');
   var iptv = sources([{ id: 'p1:ab', name: 'TVP 1' }]).filter(function (s) { return s.name === 'IPTV'; });
   assert.deepEqual(iptv, [{ id: 'iptv', name: 'IPTV', key: 'openInternetTv' }]);
-  console.log('  ✓ IPTV is a source of the media player where there is an Internet TV lineup');
+  var withApp = ha.buildEntities({ pfx: 'test/tv', universalMediaPlayer: true, channels: [{ id: 'p1:ab', name: 'TVP 1' }],
+    installedApps: [{ id: 'netflix', title: 'Netflix' }, { id: 'com.tvweb.iptv', title: 'Glasshouse IPTV' }] })
+    .filter(function (e) { return e.type === 'media_player'; })[0].payload.sources;
+  assert.ok(withApp.some(function (s) { return s.name === 'Netflix'; }));
+  assert.ok(!withApp.some(function (s) { return s.id === 'com.tvweb.iptv' || s.name === 'Glasshouse IPTV'; }),
+    'Glasshouse IPTV is the IPTV source, not a second one');
+  console.log('  ✓ IPTV is a source of the media player where there is an IPTV lineup');
 })();
 
-// Internet TV in front with no channel on, its guide open: the source is IPTV and
+// IPTV in front with no channel on, its guide open: the source is IPTV and
 // the selector lists the channels, with none picked
 (function () {
   var pub = { app: 'com.webos.app.home', lgs: { soundMode: 'standard' } };

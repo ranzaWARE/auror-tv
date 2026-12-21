@@ -48,11 +48,15 @@ var POLICY_URI = 'com.webos.service.preloadmanager/getPreloadPolicy';
 
 /*
  * Entries the TV relies on, never offered: Home, the inputs (HDMI, and USB-C
- * on a C5) and their guide, screen sharing, voice search and the web app
- * container. Each is under 100 MB, and switching one off risks a slow or
- * broken Home or input.
+ * on a C5) and their guide, screen sharing and the web app container. Each is
+ * under 100 MB, and switching one off risks a slow or broken Home or input.
+ *
+ * LG's Search and voice app (com.webos.app.voice, "Search") is offered: on an
+ * OLED42C24LA (webOS 9.2.2) LG loads it once at boot and it held 46 MB. With
+ * its preloading off and the app closed, Search still opened from Home, in
+ * 1.35 s rather than 0.28 s, and Home and an HDMI input opened as before.
  */
-var ESSENTIAL = /^(com\.webos\.app\.(home|livetv|livemenu|hdmi\d*|usbc\d*|miracast(-overlay)?|voice|container|inputcommon)|airplay)$/;
+var ESSENTIAL = /^(com\.webos\.app\.(home|livetv|livemenu|hdmi\d*|usbc\d*|miracast(-overlay)?|container|inputcommon)|airplay)$/;
 
 var lunaFn = null;
 var stateFile = null;
@@ -138,17 +142,17 @@ function setLiveAll(changes, cb) {
  * requiredMemory, what the app takes once loaded, not its size on disk.
  * cb({ ok, supported, apps }).
  */
-function getPreload(cb) {
+function getPreload(cb, snapshot) {
   if (!lunaFn) return cb({ ok: true, supported: false, apps: [] });
   readList(function (list) {
     if (!list) return cb({ ok: true, supported: false, apps: [] });
     var state = readState();
-    lunaFn('com.webos.applicationManager/listApps', {}, function (la) {
+    util.listApps(lunaFn, snapshot, function (installed) {
      lunaFn('com.webos.applicationManager/running', {}, function (rn) {
       var loaded = {};
       ((rn && rn.running) || []).forEach(function (a) { if (a && a.id) loaded[a.id] = true; });
       var titles = {};
-      ((la && la.apps) || []).forEach(function (a) { if (a && a.id) titles[a.id] = a.title || a.id; });
+      (installed || []).forEach(function (a) { if (a && a.id) titles[a.id] = a.title || a.id; });
       var lgById = {};
       (state.lg || list).forEach(function (e) { if (e && e.id) lgById[e.id] = e; });
       var apps = [];

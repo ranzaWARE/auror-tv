@@ -62,6 +62,11 @@ and then kept beside the file. The TV's own pages get them as they are: over
 loopback fewer bytes save nothing, and `gzipSync` holds the server's thread,
 126 to 161 ms for a translation file on a B8 (webOS 4.4.3, node 0.12.2).
 
+Local `.m3u` and `.m3u8` files under `/assets/` are read on each request,
+with `Cache-Control: no-cache` and a content-hashed ETag. A playlist can change
+between releases, including a replacement URL of the same length. It is not
+kept in the static asset cache.
+
 ### What it costs the TV
 
 Measured with `scripts/footprint.sh` on 2026-10-03, over a minute each, with MQTT publishing every 10s and no dashboard open:
@@ -77,9 +82,9 @@ The children are the five subscriptions held open for live state, to which a TV 
 
 ---
 
-## Internet TV: worker processes and published snapshots
+## IPTV: worker processes and published snapshots
 
-Glasshouse Home's Internet TV row (`lib/iptv.js`) reads the owner's IPTV
+Glasshouse Home's IPTV row (`lib/iptv.js`) reads the owner's IPTV
 playlists, which run to tens of MB with films and series in them, and XMLTV
 guides of 50 to 200 MB. None of that is read in the server, whose one thread
 also answers the remote, the dashboards and MQTT. Each job is a process of
@@ -100,7 +105,7 @@ its own, `lib/iptv-worker.js` with its readers in `lib/iptv-parse.js`:
 - **Two lanes.** Background jobs (reading a playlist, the lineup's
   play links and logos, the guide, now and next again) run one at a time, in
   order, a kind for a playlist only once in the queue. Browse and search for
-  the add panels run beside them, one at a time, a new one replacing the last.
+  the channel finders run beside them, one at a time, a new one replacing the last.
 - **Memory is measured by the server**, once a second while a worker runs:
   the RSS in `/proc/<pid>/statm` of the worker and the curl it reports
   starting. Over 160 MB for the background lane, 90 MB for search or 220 MB
@@ -120,6 +125,14 @@ its own, `lib/iptv-worker.js` with its readers in `lib/iptv-parse.js`:
   300. In either mode a job also needs 70 MB free where the snapshots live (`df`). Its output is not known before it runs, so the
   worker counts every byte it writes and stops with `disk` once only 50 MB
   would be left.
+- **Home can draw the IPTV Guide tile from the catalogue alone.** With
+  channels in the lineup and none pinned, Home draws its rows before loading
+  the player and guide. An early OK on the guide tile waits for the lineup
+  unless the user moves away. Pinned channels need the IPTV renderer, so
+  Home remembers to fetch it early on the next launch. The standalone IPTV
+  app and direct guide or playback requests start loading it immediately.
+  `home.html` keeps stand-ins for the IPTV module until its files load or
+  the ten-second timeout expires.
 - **A stream that fails** is reconnected with a fresh URL, which opens a live
   channel at the live point. A stall is the picture's `currentTime` not
   moving for 8 s, whatever events the `<video>` sent, or for 3 s with under
@@ -236,8 +249,21 @@ its own, `lib/iptv-worker.js` with its readers in `lib/iptv-parse.js`:
   guessed. A key gone after a refresh is matched again only to the one entry
   with its name and group, else shown as gone.
 - **Enigma2 tuner.** A tuner is a playlist kind (`enigma2`) read through
-  its OpenWebif: `/api/getservices` lists the bouquets (references starting
-  `1:7:`), and each bouquet's `/web/services.m3u` is read as an M3U feed, so a
+  its OpenWebif: `/api/getservices` lists the TV bouquets (references starting
+  `1:7:`), and with `sRef` set to the radio root (`1:7:2:…FROM BOUQUET
+  "bouquets.radio"`) the radio ones, which it names `1:7:1` like a TV
+  bouquet; their M3U gives radio services (`1:0:2:`) that stream from the same
+  port. A radio bouquet's group is named for its provider and Radio
+  (`CANAL+ - Kanały radiowe` is `CANAL+ Radio`, with no dash, which would
+  read as a prefix), so a section made of it reads the same on the dashboard
+  and the TV in any language the receiver uses. Their names go into `meta.json` as `radioGroups`, and `groups` gives a
+  tuner's groups a `band` of `tv` or `radio` for the dashboard to list them
+  apart. A radio list that cannot be read leaves the TV bouquets as they are.
+  M3U and Xtream sources mark radio per channel (`radio="true"` or
+  `tvg-type="radio"`, and Xtream's `radio_streams`), kept as the `r` flag in
+  `index.tsv` and `radio` in `added.json` and the lineup; a group whose
+  channels are all radio goes into `radioGroups` the same way.
+  Each bouquet's `/web/services.m3u` is read as an M3U feed, so a
   channel's key is the SHA-1 carry of its stream URL and its `tvg-id` is the
   service reference the guide is matched on. Markers (`1:64:`) are dropped.
   Picons come from the same host and are the only logos fetched with the
@@ -251,33 +277,151 @@ its own, `lib/iptv-worker.js` with its readers in `lib/iptv-parse.js`:
   becomes unresponsive under many rapid requests.
   The M3U carries the receiver's own streaming port in each channel's URL;
   `streamPort`, set, replaces it in `streamUrl` for every channel, for a
-  tuner whose channels are to come from a different port instead, such as a
-  transcoding profile on its own port.
-  A tuner whose stream port asks for a login (`streamLogin`) is played through
-  `/api/iptv/relay`, for the TV's own Home only: a `<video>` cannot send a
-  login and drops one written into its URL. The server asks the tuner with
-  Basic auth and pipes the transport stream through unread. Only the tuner's
-  own host name is asked, an answer other than 200 is a 502 (`login` for a
-  401 or 403), a silent tuner is dropped after 20 s, and the recording that
-  lets Home pause is not used for such a channel.
+  tuner whose channels are to come from a different port instead.
+  A tuner's channels are played through `/api/iptv/relay`, for the TV's own
+  Home only. The stream port is asked without a login; one that answers 401
+  or 403 is asked again at once with the OpenWebif login, with Basic auth,
+  and that tuner gets it from the start until the server restarts
+  (`streamAuth`). A `<video>` cannot send a login and drops one written into
+  its URL. A playlist saved with the former `streamLogin` switch starts with
+  it known and loses the switch when read. The stream passes through
+  `lib/iptv-tsaudio`, which reads the channel's sound tracks from its PMT:
+  the receiver streams every track a channel carries (TVN 7 HD: Polish in
+  MPEG audio and the original in AC-3), but the TV's player plays the first
+  one listed and offers no other (webOS 11 listed one). The PMT is found by
+  the program number in the channel's reference, as the receiver passes the
+  transponder's whole PAT, and gathered over the packets it takes (TVN 7
+  HD's is 194 bytes). With a track asked for (`audio=PID` or `lang=` ISO
+  639, from Home), each PMT is rewritten to list that one alone, with its
+  CRC, in as many packets as it needs, and the other tracks' packets are
+  dropped (not the PCR's, should it ride on one). Nothing asked for, the
+  stream passes unchanged. `/api/iptv/tracks` gives Home the list the relay
+  read; switching opens the channel again with the new choice, and the
+  language is kept for the next channel.
+  The same PMT's teletext descriptor names the subtitle pages (types 2 and
+  5); `lib/iptv-teletext` reads those PIDs' PES as each is whole (by its
+  length), decodes rows 1 to 23 of the pages (bit-reversed bytes, Hamming
+  8/4 addresses and header, odd-parity 7-bit text, the 13 national
+  characters chosen by the page's language: TVN 7 HD's `|@_}{` are
+  `śąółż`), and keeps a cue at the next header of the page's magazine, with
+  the header's PTS, an empty one for a cleared page and none for a page sent
+  again. `/api/iptv/subs?page=777&since=` gives Home the cues and the relay's
+  clock: the first and latest video PTS it sent. Home draws a cue at its PTS
+  against the `<video>`'s `currentTime`, read as PTS when it is within two
+  minutes of the latest, else as time since the first (which one the TV's
+  player does is logged as a `subs` stream event).
+  A tuner that serves HLS (openATV's `enigma2-live555`, HLS in Transcoding
+  Settings) is found when its playlist is read: OpenWebif's `/ajax/webtv`
+  page passes the HLS server's address to its player setup
+  (`playerObj.setup('', '8001', 'http://host:8090/stream.m3u8', …)`), empty
+  while it is off, and its port and path go into the snapshot's `meta.json`
+  as `hls`. The HLS port itself is never asked: any request there, even for
+  `/`, starts the receiver's encoder on the last channel. Such a tuner's
+  channels are switchable: HLS is `http://<tuner>:8090/stream.m3u8?ref=<ref>`,
+  played by the TV's player straight from the tuner (H.264 with one AAC
+  track, a few seconds of a placeholder first), and MPEG-TS goes through the
+  relay as above, which always asks for MPEG-TS. `flip` lists the channels
+  the owner switched to HLS (`setOutput`); the rest play as MPEG-TS. A
+  playlist saved with the former `hlsFirst` (every channel as HLS, `flip`
+  then listing the MPEG-TS ones) loses both when read. An address with a login is not used, as the TV's player
+  cannot send one. HLS fails behind a stream port login on openATV 8.1:
+  `enigma2-live555` reads 8001 without one (openatv/enigma2#4118).
+  A tuner whose OpenWebif's `/api/about` says `transcoding: true` (read with
+  its playlist into `meta.json` as `transcoding`) can also play a channel
+  transcoded by the receiver's encoder, on its
+  transcoding port (8002 by default), asked as `http://<tuner>:8002/<ref>`.
+  On the receiver tried it answered with MPEG-TS of one program numbered 1
+  (not the service ID), H.264 at the size set in the receiver's transcoding
+  settings (720p) and one AAC track, about 7 Mbit/s, the first picture after
+  some 6 s. It goes through the relay with
+  `as=transcode`, which reads the stream's only program rather than the
+  channel's. The encoder serves one stream at a time: a second request takes
+  it and the first is answered 502. As the TV's player opens a channel a
+  second time while the first plays, a transcoded channel's relays share one
+  request to the encoder (`encoderRequest`), each getting the stream from
+  when it joined, and the request ends when the last relay goes.
+  A radio station (service type 2 or 0xA) is offered as MPEG-TS only and
+  relayed through `RadioMux` (lib/iptv-tsaudio): a PAT and PMT of its own
+  (program 1, H.264 on `BLACK_PID` and the station's own entry for its
+  chosen track, its PCR where the station sends it), the track's and PCR's
+  packets as they come, and one black 640x360 frame 25 times a second along
+  the track's PTS, up to 0.2 s ahead. While the receiver is silent for 100
+  ms the relay sends seven null packets: it sends a station in 3 s bursts,
+  and the TV's player asks again after 3 s with nothing. Why sound alone,
+  layer II alone and fewer frames do not play on webOS 11.2 is in
+  TV-RESEARCH.md. Home shows such a station on pure black with a drifting
+  Clock + Now Playing view (`radioArt` in home-iptv-ui.js, reading live ICY
+  `StreamTitle` metadata via `lib/iptv-icy.js` and `/api/iptv/radiometa`).
+  The playlist's `transcodePort` replaces 8002 where set, for a
+  receiver whose encoder is on another port. Nothing asks the port before a
+  channel is played on it, as a request there starts the encoder. `transcode`
+  lists the channels the owner chose to have transcoded, which keep their
+  place in `flip`; a transcoded channel is never switched on its own.
+  Only the tuner's own host name is asked, an answer other than 200 is a 502 (`login` for a 401 or 403), a
+  silent tuner is dropped after 20 s, and the recording that lets Home pause
+  is not used for such a channel.
+- **Search.** `/api/iptv/search` reads the whole index in the worker. Every word
+  of the query is in the channel's name, among its quality marks (`4k` finds
+  `ᵁᴴᴰ`) or starts a word of its group (`uk`), one of them at least in the
+  name. Matches are ordered by how closely the name matches, with countries
+  the lineup has no channels from behind, then by name without the provider's
+  prefix and marks, then by quality. `region` keeps to one country, read from
+  the group's name (`UK| SPORT`), and `page` and `size` page through.
+  The next page uses the last match's sort key and the same country order.
+  A jump ahead skips up to 6,000 sort keys per pass to fit a 24 MB heap.
 - **Schedule.** A playlist is read daily between 03:00 and 05:00, the guide
   every six hours (an Xtream login's `xmltv.php` once the lineup goes beyond
   the row's favourites, and its short EPG for the favourites every 30
   minutes, each job linking the other's channels from the last guide rather
-  than dropping them), failures backing off 15 minutes, an hour, 6
-  and 24 hours, or a 429's `Retry-After` if longer. A refused login stops a
+  than dropping them; a panel that fails the short EPG for every favourite has
+  `xmltv.php` read in its place, and is asked again every six hours), failures
+  backing off 15 minutes, an hour, 6 and 24 hours, or a 429's `Retry-After` if longer. A refused login stops a
   playlist's jobs until it is edited or refreshed. Times are kept in
   `config.json`; overdue jobs run 3 to 8 minutes after a start or a wake.
   While Home plays a stream it renews a 2-minute lease, and background jobs
   wait for it, but none more than two hours past due.
+- **Archive (catch-up).** An Xtream channel's `tv_archive_duration` (days,
+  seven at most) is kept as the last column of `index.tsv` and goes to the
+  lineup as `archive`. Such a channel's guide keeps its past programmes for
+  those days: the XMLTV job reads them, a favourite's EPG job asks
+  `get_simple_data_table` (the whole guide, past included) rather than
+  `get_short_epg`, and days a new guide no longer lists stay from the last
+  one. `/api/iptv/catchup` (the TV's own Home only, as the address carries
+  the login) answers
+  `/timeshift/user/pass/minutes/YYYY-MM-DD:HH-MM/stream.m3u8`, the start in
+  the panel's local time: its offset from UTC is worked out from
+  `server_info`'s `time_now` and `timestamp_now` at each playlist refresh,
+  so it can be an hour out for a day after a change to or from summer time.
+  The length is the guide's and five minutes. Home plays it in the TV's own
+  player, which seeks within an HLS archive; elsewhere a seek opens the
+  address again from that minute.
+- **Recordings** (`lib/iptv-recordings.js`, `lib/iptv-record-worker.js`).
+  `recordings.json` lists what is recorded or set to be; one is started 30 s
+  before its programme and runs to 5 minutes past its end, one at a time.
+  The worker, a child of the server, opens the file on the stick and starts
+  curl or wget with it as standard output, so the stream passes through no
+  node process; a dropped download is asked for again into the same file, a
+  part is closed at 3.5 GB (FAT32), and the recording ends with 256 MB left
+  on the stick. The stream is the channel's MPEG-TS one (`streamUrl` asked
+  for `ts`). The server stopping cuts a recording, and what was written
+  stays. `/api/iptv/recording` gives Home's player a part's file with byte
+  ranges, to requests from the TV itself.
+- **Search.** `/api/iptv/find` matches the lineup's channel names in the
+  server and the guide's programmes in the worker's `find` job, on the
+  interactive lane, a playlist at a time: every word of the query in the
+  title or description, folded to lower case without accents
+  (`iptv-parse.js` `fold`). It reads the day files of the lineup's channels
+  from now on, and back as far as a channel's archive. At most 20 on now,
+  25 to come and 15 from the archive; ids and times only, no link.
 - **The lineup** (`lib/iptv-lineup.js`, pure functions over `selection.json`)
   is sections in order: a group section names a provider group and the keys
   taken out of it, and the select job reads the group's channels afresh each
   time, so it follows the provider; a pick section lists channels by key, in
   the owner's order. Channels are numbered through the sections, a section
   starting at its own number where it has one; a channel in two sections is
-  in the first. Favourites (60, Home's row), renames and hidden groups are
-  kept beside them. The selection's generation moves only when which channels
+  in the first. Favourites (60, Home's row), renames, hidden groups and the
+  owner's lists (`lists`: 20 of 300 channels, a channel in any number, shown
+  only while the lineup carries it) are kept beside them. The selection's generation moves only when which channels
   are carried does, so a star, rename or new number reaches Home without the
   select job running. At most 2,000 channels, 1,000 from a group, 100
   sections. An edit can name many channels, groups or sections at once (a
@@ -285,6 +429,8 @@ its own, `lib/iptv-worker.js` with its readers in `lib/iptv-parse.js`:
   part way leaves the selection as it was. Moving a channel out of a group
   section adds it to the group's taken-out keys. The server keeps the
   selection as it was before each of the last 20 edits, in memory, for Undo.
+  **Put back** restores that selection only if the removal is still the last
+  edit. After another edit it adds the channel again.
   A failed save leaves both the selection and that history unchanged.
 - **Logos come in batches.** A select job the owner is waiting on fetches 12
   new logos and publishes; later jobs, a minute apart, fetch 300 each (two a
@@ -313,7 +459,7 @@ and from a real one:
 ## Platform constraints
 
 - **Node.js v0.12 (2015)**: webOS 4.x ships Node v0.12.2. All code in `tvweb.js` is written in strict ES5 (no `let`/`const`, no arrow functions, no template literals, no `async`/`await`).
-- **Node 0.x keeps its heap at its peak.** On a B8 the server's live objects are about 20 MB, but its heap grew to 57 MB and stayed there, 73 MB resident. `tvwebctl` starts node 0.x with `--optimize_for_size --max_semi_space_size=1`, with which it rises from about 30 MB to 67 MB and falls back after each full collection, 47 MB on average, for the same CPU time.
+- **Node 0.x can retain unused heap space.** On a B8 the server's live objects are about 20 MB, but its heap grew to 57 MB and stayed there, 73 MB resident. `tvwebctl` starts node 0.x with `--optimize_for_size --max_semi_space_size=1`, with which it rises from about 30 MB to 67 MB and falls back after each full collection, 47 MB on average, for the same CPU time. The [B8 memory tests](development/TV-RESEARCH.md#node-memory-reclamation-on-the-b8-oled65b8slc-webos-443) compare these flags with compaction on every full collection.
 - **BusyBox `run-parts` Hook Naming**: The webosbrew startup system invokes user hooks with `run-parts /var/lib/webosbrew/init.d`. BusyBox `run-parts` strictly ignores any filename containing a dot (`.`), so the boot hook must be named `50-tvweb` without `.sh`.
 - **Luna Bus Introspection**: Control commands interact with webOS via native `luna-send` calls (`com.webos.audio`, `com.webos.service.tvpower`, `com.webos.applicationManager`, `com.webos.notification`, `com.webos.service.settings`, `com.webos.service.eim`).
 
@@ -615,6 +761,12 @@ documents with an accepted flag on each. At boot the firmware rebuilds every
 mapped flag from the accepted documents, so a flag written on its own is
 overwritten by whatever its agreement still says. Reported on a C8 (webOS 4.4.0)
 in [#61](https://github.com/rorygallagher2024/glasshouse/issues/61).
+
+**webOS 2 has no agreement documents.** It keeps `eulaStatus`, but
+`getSystemSettings` for `eulaInfoNetwork` answers "There is no matched result
+from DB". On that answer only, the flag is written on its own with the rest of
+`eulaStatus` as it was; on a 49UF850V (webOS 2.2.3) all seven flags stayed as
+written across a reboot.
 
 **Both firmwares rebuild.** An earlier note here said a B8 on 4.4.3 did not, on
 the strength of `cookiesAllowed` surviving a reboot. That flag is absent from
@@ -969,6 +1121,13 @@ the same codes as the dashboard's media buttons (play 207, pause 119, stop 128,
 rewind 168, fast forward 208, volume up 115, volume down 114, mute 113;
 volume repeats while the key is held). Those keys go through the chain again, and the
 filter names none of them, so they reach LG's filters and the app in front.
+A key set to an add-on holds `addon:` and the add-on's id (`addon:weather`), or
+its id, a colon and one of the actions its `addon.json` declares
+(`addon:weather:compact`). Its press launches `com.tvweb.addon.<id>` with
+`{ "action": "<id>" }`, or `{}`, as `POST /api/addons/open` does. The server
+leaves such a key out of the configd value while the add-on is not installed,
+or the catalog has revoked it, so the key goes to LG's filters; it checks this
+every 30 s with the other choices that come and go.
 A key set to `action:powerOff` calls `com.webos.service.tvpower/power/powerOff`
 with `reason: "remoteKey"` on release, once per press begun while the TV is on,
 including with the panel blank or a screen saver. A press begun in standby
@@ -1100,8 +1259,12 @@ starts the adapter on demand, so there is no unit to switch off; it shows
 `amazon.alexa.view`, then Amazon's terms. While the button is set, the view is
 blocked with `applicationManager/blockSystemApp` (`forceBlockSystemApp: false`,
 as webOS 11 requires; a second block is answered "already blocked") and
-released for **As LG has it**, and the press is answered from the log as the
-AI button's is. The adapter's toast is not shortened by `closeToast`, so for
+released for **As LG has it**. Where the view has a launch point, sam refuses
+that block with "exist in listLaunchPoint" (a C3 and a G5, webOS 11.2.0) and
+takes it with `forceBlockSystemApp: true`, which takes the launch point away;
+the release brings it back shown, so a launch point that was hidden is hidden
+again with `updateLaunchPoint`. While the button is set, the press is answered
+from the log as the AI button's is. The adapter's toast is not shortened by `closeToast`, so for
 4 s from the press toasts are switched off with `notification/disable`, which
 makes the service refuse new ones rather than queue them, and back on with
 `enable`; any other toast in that time is refused too. `remotekeys-toasts-off`
@@ -1141,14 +1304,14 @@ keys set restarts the compositor, as the other changes to LG's libraries do.
 
 What the [Remote](dashboard/remote.md#webos-11) page sums up, button by button:
 
-* **Guide:** **Glasshouse Home's guide** is offered on the Guide key alone, on TVs whose key handler Glasshouse knows how to change (an OLED48C31LA on firmware 44.00.92 and an OLED65C35LA on 43.21.71 so far). Setting it changes a few bytes of LG's `libappLaunch.so.1` in a copy mounted over it and restarts the TV's screen once, about 35 s, and again each time the TV starts. Where the TV's build is not known, it is not offered. Without it (or on a build that does not skip the input branch), LG hands the Guide key to the input before Glasshouse's setting is read, so on Live TV and the HDMI inputs it opens the input's own guide whatever the key is set to, while the setting applies on Home and in apps ([#1615](https://github.com/rorygallagher2024/glasshouse/issues/1615)). On the OLED65C35LA with Glasshouse Home's guide set, Guide on an HDMI input opens Glasshouse Home's guide too.
+* **Guide:** **Glasshouse IPTV guide** is offered on the Guide key alone, on TVs whose key handler Glasshouse knows how to change (an OLED48C31LA on firmware 44.00.92 and an OLED65C35LA on 43.21.71 so far, and a C2 on 11.2.0-3704). Setting it changes a few bytes of LG's `libappLaunch.so.1` in a copy mounted over it and restarts the TV's screen once, about 35 s, and again each time the TV starts. Where the TV's build is not known, it is not offered. Without it (or on a build that does not skip the input branch), LG hands the Guide key to the input before Glasshouse's setting is read, so on Live TV and the HDMI inputs it opens the input's own guide whatever the key is set to, while the setting applies on Home and in apps ([#1615](https://github.com/rorygallagher2024/glasshouse/issues/1615)). On the OLED65C35LA with Glasshouse Home's guide set, Guide on an HDMI input opens Glasshouse Home's guide too.
 * **Input:** offered on the same TVs, with the same change to LG's library and the same restart of the screen. It can open an app, an HDMI input, Live TV or the input bar, or stay as LG has it; it cannot do nothing, take a media key or an action, or open an app whose id is longer than 30 characters.
 * **Screen off:** on Netflix, Prime Video and Home Hub. The button shows LG's "This function is not supported" notice, and Glasshouse turns the screen off about 0.5 s after the press. LG restores its streaming button assignments when the screen goes off, and Glasshouse applies them again moments later.
 * **Brightness up and down, Ambient light:** on the same buttons as Screen off, and the patched channel keys, answered from the system log in the same way. A press is one step; holding a streaming button does not repeat, and two presses less than half a second apart count as one.
 * **Channel up and down:** where the key handler can be changed (an OLED48C54LA on firmware 43.21.77 so far), each can do Nothing, Screen off, Brightness up or down, or open an app or an input, and no longer changes the channel anywhere; setting one, or setting it back, restarts the screen once, about 35 s, and the change is made again at each start. A Brightness key then steps while held, about five a second after the first half second. Without a known key handler, on a TV with a readable remote input device, each can only open an app or an input: the press is read from the remote's own input events rather than taken from LG, so Glasshouse must be running, the key may still change the channel too, and nothing on the TV is changed to offer it. On webOS 4 to 10 they were tried on a B8 (webOS 4.4) and an OLED48C56LB (webOS 10.3.0).
 * **Color keys:** where Glasshouse can read the remote's input devices, Red, Green, Yellow and Blue can open an app, an HDMI input, Live TV or the input switcher. They need the Glasshouse server running, without MQTT or Home Assistant, and are kept with the other keys and in settings backups. The key still reaches the app on screen, so its own action may run too, and Nothing is not offered.
-* **AI:** changing it switches off LG's voice assistant entirely (voice search, the AI assistant and the microphone) until it is As LG has it again. Glasshouse opens the chosen target about 1 s after the press.
-* **Alexa:** changing it stops Alexa from opening, and hides every on-screen notice for 4 s to cover Amazon's "Alexa is loading". Some TVs will not let Alexa be stopped (a C3 with webOS 11.2); there, once the TV has refused, the button is no longer offered and stays as LG has it. See [webOS 11: LG's own values](#webos-11-lgs-own-values).
+* **AI:** changing it switches off LG's voice assistant entirely (voice search, the AI assistant and the microphone) until it is As LG has it again. Glasshouse opens the chosen target about 1 s after the press. AI, Alexa and Home Hub can open the input bar too; AI and Alexa are launched by the server, and Home Hub launches `com.tvweb.inputbar` directly through `com.webos.keyaction.inputHub`, so no key filter is involved and it is offered on webOS 11 where the Input key's handler is not known.
+* **Alexa:** changing it stops Alexa from opening, and hides every on-screen notice for 4 s to cover Amazon's "Alexa is loading". A TV that will not let Alexa be stopped even when Glasshouse insists no longer offers the button once it has refused, and the button stays as LG has it. See [webOS 11: LG's own values](#webos-11-lgs-own-values).
 * **?:** press and hold are set separately, and it cannot be set to Nothing. A streaming button set to Nothing shows LG's "This function is not supported" notice.
 * **Ivi, Okko, Kinopoisk and LG Shop** are offered under Streaming buttons when LG enables their assignments; they can open an app or input, do nothing, or be As LG has it.
 
@@ -1190,7 +1353,8 @@ measurements behind each choice are in
 The Home Assistant bar's app (`assets/habar-app/`) carries no page of its
 own: it loads `assets/habar.html` from the server once, as it starts, and a
 preloaded copy outlives a server restart. So `lib/habar.js` names the page
-it serves by a hash of its text, in `/api/ha/bar/state` and in
+it serves by a hash of its text and of the entity card it loads
+(`assets/ha-card.js` and `ha-card.css`, shared with Glasshouse Home), in `/api/ha/bar/state` and in
 `/api/ha/bar/page`, which the hidden page reads each minute without Home
 Assistant being asked. Where the hash differs from the one the page first
 saw, the page loads itself again as preloaded: at once while hidden, else
@@ -1870,7 +2034,7 @@ log shows, while a parse error leaves no process to log anything.
 
 The in-place updater (`server/lib/updater.js`) downloads the release tarball from GitHub directly onto the TV and unpacks it over `/var/lib/tvweb/` without needing a computer or `deploy.sh`. On AUROR that is `auror-server.tar.gz`, the server alone, which `auror.yml` attaches to each release, rather than codeload's tarball of the whole repository.
 
-On a Homebrew Channel install, server files unpacked over `/var/lib/tvweb/` would be taken back to the app's copy, so the updater installs the release's package instead: it reads `<id>.manifest.json` from the release, downloads the `.ipk` it names to `/media/developer/temp/glasshouse-update`, checks the sha256, installs it with `appInstallService/dev/install` (`installer.installOwnPackage`), and runs the new `payload/install.sh` detached, which moves the server over and restarts it. The package carries no services, so `dev/install` costs it no root, and the server keeps running from `/var/lib/tvweb/` until that script restarts it. `dev/install` closes the app while it is open. Release downloads, the package or the tarball, use the same stall limits as other app installs rather than a 30-second total limit: the tarball is over 22 MB, which GitHub has taken more than 50 seconds to send. No rollback copy is kept for package updates. `--force` still takes the tarball path.
+On a Homebrew Channel install, server files unpacked over `/var/lib/tvweb/` would be taken back to the app's copy, so the updater installs the release's package instead: it reads `<id>.manifest.json` from the release, downloads the `.ipk` it names to `/media/developer/temp/glasshouse-update`, checks the sha256, installs it with `appInstallService/dev/install` (`installer.installOwnPackage`), and runs the new `payload/install.sh` detached, which moves the server over and restarts it. The package carries no services, so `dev/install` costs it no root, and the server keeps running from `/var/lib/tvweb/` until that script restarts it. `dev/install` closes the app while it is open, and its launch page, opened again at once, finds the old server still answering and runs `install.sh` too. Two runs sharing the stage left modules behind (v0.179.0 on a C5 lost `lib/volumeoverlay.js`), so the script runs one at a time: it holds `/tmp/tvweb-hbc-install.lock`, a directory with its pid, and a second run waits up to 90 s, then finds the new version in place and only makes sure it is up. The lock is in `/tmp` so a reboot clears it, since a pid saved before a power cut can belong to another process after it. A lock whose pid is gone, or that has none after 5 minutes, is taken over. `tvweb.js`, which carries the version, is moved last, and the script fails when a file is left in its stage, so a move cut short leaves the old version and the next run does it again. Release downloads, the package or the tarball, use the same stall limits as other app installs rather than a 30-second total limit: the tarball is over 22 MB, which GitHub has taken more than 50 seconds to send. No rollback copy is kept for package updates. `--force` still takes the tarball path.
 
 ### Download Client Probing
 The download requires `curl` or `wget` on the TV. LG's stock `/usr/bin/curl` reaches GitHub on tested TVs, but third-party tools or stripped setups might place modern clients in non-standard paths. To ensure reliable downloads across webOS generations, the updater probes executable binaries in prioritized order:
@@ -1890,6 +2054,13 @@ A custom client path can also be configured in `config.json` via `"update": { "c
 3. **Rollback Backup**: A complete copy of the replaced version is retained in `/var/lib/tvweb/.previous/`. Running `tvwebctl rollback` (or manually copying `.previous/.` back to `/var/lib/tvweb/`) restores the previous version without redeploying.
 
 ---
+
+## Reading installed apps
+
+Each `GET /api/apps` shares one successful `listApps` reply across preloading,
+Quick Access, remote buttons and app DNS. These need the original app names
+and visibility, which can differ from the launch points. The list lasts for
+one request. A missing or empty reply lets each section ask again.
 
 ## Installing apps from the catalog
 
@@ -1953,6 +2124,17 @@ While a job is in a running state, `restartSelf` in `tvweb.js` refuses, which co
 ---
 
 ## Home Screen Tile Hiding & Cold Boot Sequence
+
+**webOS 2** has neither `blockSystemApp` nor a sam that follows a bind-mounted
+`appinfo.json`. There `removeLaunchPoint` on `<id>_default` makes sam delete a
+removable preinstalled app's tile itself and add it to
+`deletedSystemAppList.json`, which holds across reboots, so nothing below is
+mounted. Showing it takes it out of that list, which sam reads only when it
+starts: the tile comes back at the next restart of the TV, or straight away
+with `allowTileHiding` on, which restarts sam. The ids Glasshouse removed are
+kept in `/var/lib/tvweb/launch_points_removed`, and showing all brings back
+only those, so an app deleted with LG's own menu stays deleted. Told apart by
+sam's schemas (`lib/apps.js`, `launchPointHiding`).
 
 Home screen bloatware tile hiding allows built-in or preloaded system apps (which lack uninstallation mechanisms on the Luna bus) to be removed from the launcher view without modifying the read-only rootfs (`/`).
 
@@ -2026,7 +2208,7 @@ feature off, or `tvwebctl restore-home` before uninstalling, deletes the webOS
 ## Glasshouse Home
 
 `lib/home.js` runs a home screen of Glasshouse's own in place of LG's, opt-in
-from the dashboard's Home tab on every webOS version, standalone on webOS 2 to 6 and laid over LG's Home from webOS 7. `lib/compat.js` says where it has been reported working; elsewhere the dashboard warns and links to a report. The view is `assets/home.html`,
+from the dashboard's Home tab on every webOS version, standalone on webOS 2 to 6, on webOS 7 and 10 "webOS TV Lite" builds (on webOS 7 the compositor closes a web app launched under `com.webos.app.home` before it loads; on webOS 10.3.0 the view did not open, for a reason not found), and on webOS 7 where `sam` can be made to read its apps again only by restarting it (an OLED55A26LA on 7.3.0: no `profile.blockedAppList` in its binary and no `blockSystemApp`), since after that restart LG's video output service stops applying each input's picture settings until a reboot (#1698). Elsewhere from webOS 7 it is laid over LG's Home. `lib/compat.js` says where it has been reported working; elsewhere the dashboard warns and links to a report. The view is `assets/home.html`,
 opened by a small web app whose files are `assets/home-app/index.html` and its
 icons.
 
@@ -2089,12 +2271,16 @@ for and the app bootd logged as foreground (`/var/log/bootd.log`) is an input
 still in front; it then starts the server without its 5 s wait, as the page
 shows the Glasshouse mark until the server answers. Switched back on before
 it had powered off, the TV wakes from Active Standby without a boot, so the
-server opens Glasshouse Home instead, 1.5 s after the wake, while the first
+server normally opens Glasshouse Home 4.5 s after the wake, while the first
 input is still in front. A source choice, standby, switch-off or server stop
 cancels that launch, including while the power-on reason is being read.
 Auto launch is held off only after a successful takeover; a refused takeover
 puts its saved value back. Switching off waits for any pending settings work
 before restoring it, and an already-off value needs no write or snapshot.
+When Glasshouse Home skips a wake, one `home: wake skipped` line records
+the decision, the foreground apps, the input and the power state. The
+screen saver age is measured at wake, including time spent in standby.
+The auto launch setting and power-on reason are null until checked.
 With Quick Start+ on, a power-on resumes the TV with the mount in place, and bootd opens
 Glasshouse Home only while auto launch is on, so there the owner's value is
 put back; Quick Start+ is read at server start and at each switch on or off,
@@ -2214,9 +2400,10 @@ bars, and a redraw replaces only the rows whose markup changed: on a G3
 (webOS 9.2.2) every row replaced took 130 ms, at each programme change in the
 guide.
 
-Back on the view opens its Recent apps panel. LG's own is a view inside LG's
-Home with no way in from outside, so `lib/home-recent-apps.js` reads the same
-list, `com.webos.service.recent/listRecents`. Removing a card stops its app on
+Where Back stays on Home, it opens the same app switcher as the remote
+shortcut. Home and the Input bar share the view in `assets/inputbar-app/switcher.js`.
+`lib/app-switcher.js` combines recent destinations and running apps with
+`com.webos.service.recent/listRecents` or the webOS 4 snapshot directory. Removing a card stops its app on
 webOS 9.2 but not on webOS 10.3, so Glasshouse first stops the selected apps:
 `closeByAppId` for native apps, WebAppMgr's `killApp` for web apps. It checks
 that they have left `running` before removing their cards with `removeRecent`;
@@ -2411,7 +2598,7 @@ Custom QML screensavers are staged in `/var/lib/tvweb/screensaver` and bind-moun
 * **Screen savers that play video**: where LG's screen saver is Flutter (webOS 10 and later), screenmanager ends a screen saver as soon as it sees full-screen video, within a second of an Aerial video starting on a G5 (webOS 11.2), unless the app is in its manual mode. Each staging, which includes the one at the server's start, sends `com.webos.service.screenmanager/setScreenSaverMode` for `com.webos.app.screensaver`: `manual` where a QML file of the screen saver imports `QtMultimedia`, `auto` otherwise and for LG's own. An app's other QML files are read for this, though only its main one is staged: not its `node_modules`, and no further than 1000 entries of its folder, which is the app's to fill (Aerial's 552 are listed in 13 ms on a G5). Every staging rather than once, as Aerial's own page for these TVs sends it at every start, its source saying that screenmanager keeps it in memory until it restarts. screenmanager may not be up when the server starts at boot, so `manual` is asked for up to six times, 10 seconds apart. A G3 (webOS 10.3) ended one tvpower started all the same, 2.4 to 2.6 s after the start, as its first clip reached the decoder, with `manual` set just before. So where LG's screen saver is Flutter, while a screen saver that plays video shows (a web one, or a QML one that plays video), the remote's keys are watched, and if tvpower leaves Screen Saver within 6 s with no key or pointer since it started, the app is launched again directly, as for a refused request: tvpower stays Active under it, so nothing ends it, and a key closes it.
 
 * **Cold Boot vs Quick Start+**: On Quick Start+ suspend-to-RAM, active bind-mounts persist in memory. On a cold boot (such as after the 4-hour OLED Pixel Cleaning cycle or extended standby on webOS 9 and 10), `/var/lib/webosbrew/init.d/50-tvweb` re-applies the bind-mount if `/var/lib/tvweb/screensaver/.tvweb-screensaver` is present.
-* **Making sam read the new manifest**: sam reads an `appinfo.json` only when it scans, and where LG's screen saver is Flutter (webOS 10 and later) ours changes the app's `type`, so sam has to read it again or the launch goes to the wrong runner. `ensureScreensaverRunner` in `lib/screensavers.js` and the boot hook try two things in turn: `applicationManager/blockSystemApp` followed by `releaseBlockSystemApp` for the one app (`samrescan.rereadApp`; the block adds `"forceBlockSystemApp": false` where the TV's `applicationManager.blockSystemApp.schema` names it, as webOS 11.2 requires; on a C5 on webOS 10.3.1 sam reported the new type within the second and kept its pid), then the configd nudge below (webOS 9). They never restart sam, the restart behind the black-picture reports in #366, which they used to fall back to. A switch to one of ours that sam has not taken is undone (unmounted, staged files cleared) and answered with an error, and a switch back to LG's is answered as taking effect from the next restart; the boot hook unmounts ours likewise. A running screen saver is relaunched after either, since neither stops it. The release goes out even when the block got no answer, which may still have been a block sam made, and on a TV whose stock screen saver is not QML the boot hook releases it once at every boot, so a run cut short between the two calls cannot leave it blocked. Custom screen savers are on by default on webOS 10 and 11 (#768) and stay held back on webOS 12 and later unless `allowExperimentalScreensavers` is set; the version is read from `/etc/issue`.
+* **Making sam read the new manifest**: sam reads an `appinfo.json` only when it scans, and where LG's screen saver is Flutter (webOS 10 and later) ours changes the app's `type`, so sam has to read it again or the launch goes to the wrong runner. `ensureScreensaverRunner` in `lib/screensavers.js` and the boot hook try two things in turn: `applicationManager/blockSystemApp` followed by `releaseBlockSystemApp` for the one app (`samrescan.rereadApp`; the block adds `"forceBlockSystemApp": false` where the TV's `applicationManager.blockSystemApp.schema` names it, as webOS 11.2 requires; on a C5 on webOS 10.3.1 sam reported the new type within the second and kept its pid), then the configd nudge below (webOS 9). They never restart sam, the restart behind the black-picture reports in #366, which they used to fall back to, except on webOS 2: its sam can neither reread one app nor be nudged, so there it is restarted (`samrescan.restart` at a switch, `initctl restart sam` in the boot hook), which a 49UF850V (webOS 2.2.3) took each time. Custom screen savers are on by default on webOS 2 as well as webOS 10 and 11. Its Qt is 5.2, and a saver that imports or sets anything newer makes `qml-runner` exit, leaving the picture under the screen saver on screen; there the saver is staged as `qml/glasshouse-saver.qml` under a `main.qml` (`assets/screensaver-fallback-webos2.qml`) that loads it and shows a dim, moving clock where it fails to load. A switch to one of ours that sam has not taken is undone (unmounted, staged files cleared) and answered with an error, and a switch back to LG's is answered as taking effect from the next restart; the boot hook unmounts ours likewise. A running screen saver is relaunched after either, since neither stops it. The release goes out even when the block got no answer, which may still have been a block sam made, and on a TV whose stock screen saver is not QML the boot hook releases it once at every boot, so a run cut short between the two calls cannot leave it blocked. Custom screen savers are on by default on webOS 10 and 11 (#768) and stay held back on webOS 12 and later unless `allowExperimentalScreensavers` is set; the version is read from `/etc/issue`.
 * **Music highway's sound**: `lib/audiolevels.js` serves `GET /api/audio/levels` (token or a request from the TV) as `{ok, silent, level, bands[8], beats, hits}`. The first request starts `arecord` on the mixer's "App" capture device, found in `/proc/asound/pcm` (`hw:0,10` on an OLED55A19LA, webOS 6.5.3), at 48 kHz stereo, through `children.launch`; it is killed 3 s after the last request, and a failed start is not retried for 10 s. Every four frames are averaged to 12 kHz mono, and every 256 samples a 512-point FFT gives eight bands from 30 Hz to 6 kHz, each scaled by a peak that sinks over a few seconds. A beat is bass (to 160 Hz) at 1.45 times its average over the last second, at least 250 ms after the last; a hit is spectral flux above 640 Hz at 1.8 times its average, 300 ms apart. Only the last 512 samples are held. The screen saver asks for it with `"audio"` in `uses`, which only Glasshouse's own are given, as the address carries the token, and polls it 15 times a second. With it showing on the OLED55A19LA, the server took 4-6% of one core and `arecord` 7%.
   `music` in the answer comes from `lib/beattrack.js`, fed each frame's log-magnitude rises in three bands (to 150 Hz, to 2.5 kHz, above) and its time on the capture's clock: the earliest bound of when each chunk's last sample was taken, allowed to creep 1 ms a second. Every 0.5 s the last 8 s of onsets, less their trailing half-second mean and spread over three frames, are autocorrelated over 70-180 BPM; a lag scores its own correlation and half that at twice itself, less half that at a third of itself (three eighth notes line up there, a beat in duple metre does not), weighted toward 120 BPM. A new tempo replaces the old after 8 estimates in a row (16 during a breakdown or build), never when it is 4/3, 3/4, 3/2 or 2/3 of it, and a switch starts the sections afresh, as a crossfaded new song. Double or half the tempo replaces it after 4 in a row if nearer 120 BPM, keeping the beat clock's phase and learning beat 1 and the pattern again: a song at 160.7 BPM had run at 79.6. A comb over the last seconds gives the phase; the beat clock moves 0.4 of the way to it (a fifth of that in a breakdown or build), 3% of the error per beat goes into the period, and each autocorrelation pulls the period a tenth of the way to its own, the period kept within 4% of the tempo the lock began with and left alone in a breakdown. Each eighth note is scored per band against a sinking peak into an 8-slot pattern; beat 1 is where claps fall either side of it and crashes and rises fall on it, changed after 8 beats in a row. Each bar's bass against the 75th percentile of the last 16 bars outside breakdowns gives the section: two bars in a row under 0.3 a breakdown, over 0.6 again a drop if the breakdown lasted 4 bars (back to the groove if not), a breakdown with rising hats a build, and back to the groove with the bass reference cleared after 24 bars of either. A breakdown, from its first quiet bar, or a drop starts an 8-bar phrase, and `barsToDrop` counts to the 8th or 16th bar after a breakdown began. Over eleven recordings of Spotify (88-161 BPM; techno, electro, drum and bass, pop), beats predicted 2.5 s ahead were within 70 ms of the reference half-beat grid 72-96% of the time, against 37% of beats for the earlier bass threshold; on the first, the breakdown, build and drop were found where they were, the drop 16 bars after the breakdown. The screen saver places each block by how long it has left at a block speed that changes by at most a third of itself a second, so a new section never makes the blocks on their way jump; the beat's surge and the drop's rush move only the road and the camera. When the beat count or tempo jumps in a way the clock does not explain (a move to half the tempo halves the count), the saver plans and pulses by the new count at once: waiting for it to reach the old one left the road empty for about 90 s.
 * **Reverting to Stock**: When the user selects "LG default" (`stock`), `screensavers.setScreensaver('stock')` unmounts the live overlay and deletes `.tvweb-screensaver` along with all staged files. Without this cleanup, the boot hook would see the stale marker file on cold boot and re-mount the previously staged screensaver. `screensavers.init()` also auto-heals any orphaned marker files if the live screensaver is currently stock.
@@ -2472,6 +2659,83 @@ state and write permissions with Ambient Light. Status callbacks check the apps�
 install paths before calling Luna, and unavailable integrations are hidden as
 complete categories and shortcuts.
 
+## One-shot screenshots
+
+The server takes PNG captures through
+`com.webos.service.capture/executeOneShot`. Methods are `DISPLAY` (video and
+graphics), `VIDEO` or `GRAPHIC`; sizes are 3840x2160, 1920x1080 (default),
+or 960x540. Glasshouse always passes `width` and `height`; LG's service defaults
+to 960x540 when they are omitted. The server writes
+`/tmp/capture_<timestamp>.png`, using a UTC ISO timestamp with milliseconds
+and colons and dots replaced by hyphens.
+Files are lost on restart. Only non-empty regular files appear in the gallery.
+
+Screenshots are off by default. The switch in the TV app or web dashboard
+writes `screenshots.enabled`. Switching off removes
+screenshot mappings, reapplies the key filter and clears saved images after
+pending captures and cleanup finish. If either step fails, the gallery stays
+hidden and the dashboard offers to retry.
+
+Cleanup targets `screenshots.maxMiB` in `config.json` (32 MiB by default).
+The value must be a positive finite number; missing or invalid values use the
+default. Changes take effect after a server restart. Cleanup deletes the oldest
+through the same file checks as manual deletion. It runs after successful
+captures, at startup and on the existing 20-second heartbeat. It skips writes
+in progress and gives unconfirmed files 15 seconds from their last change.
+The newest completed capture is kept even if it alone exceeds the budget.
+Failures are logged and retried on later passes.
+
+Remote capture requires a compositor key filter and a key with a known evdev
+code. Assignments hold `capture:<method>:<resolution>` in the existing
+mapping. The compositor filter consumes the assigned key. The server captures
+once on an evdev key-down from `LGE RCU` or `LGE M-RCU - Builtin [n]`. Paired
+controllers report Blue with the same code on `Smart Remote RCU Input`, so the
+evdev device name is checked before the worker's general button events. LG's
+XKB key table supplements the worker's key-code map. The server remembers the
+legacy capture service after a missing-service reply and shows a localized toast.
+
+`GET /api/screenshots` returns switch state and access flags. When the gallery
+is available it also returns `maxBytes` (the effective budget in bytes) and
+`screenshots` entries with `id`, `size` and `modified`, newest first. Only
+non-empty regular `/tmp/capture_*.png` files are included. `GET` or
+`HEAD` on
+`/api/screenshots/image?id=<basename>` serves a private, uncached PNG using an
+opened descriptor, so replacing its path cannot redirect the read. Traversal,
+symlinks, directories and empty files are refused; disconnected clients release
+the descriptor. The gallery and switch require a local request from the TV or
+authentication with a configured dashboard token.
+
+`POST /api/screenshots` takes `{action: "enable", on}`, `{action: "delete", id}`
+or `{action: "clear"}`.
+Capture requests are refused. Clear lists the saved images once and removes
+them through the same checked deletion path, stopping and reporting an error
+if a deletion fails. Writes require controls enabled and the usual JSON and
+Origin guards; authenticated listing and image reads remain available with
+controls disabled.
+
+The Tools gallery (`assets/ui/screenshots.js`) polls every three seconds only
+while its section and the browser are visible, pausing during deletion.
+Unchanged lists and removals keep the surviving cards and decoded
+images, including on manual Refresh, which retries failed previews.
+Loaded PNGs keep their blob URLs across refreshes and visibility
+changes while the filename, size and modification time match. Removed or changed
+images release their URLs; the page otherwise retains them until closed.
+Hiding or replacing the gallery aborts pending work; request identities discard
+late replies. Image requests send the in-memory token in an Authorization
+header. Downloads use local blob URLs and the original filename.
+
+Loaded previews open a basic modal using their existing blob URL, with no new
+image request or conversion. Opening clears deletion confirmation and aborts
+list refreshes until closing. The close button, outside clicks and Escape
+dismiss it; Tab stays on Close and focus returns to the preview. Gallery cleanup
+closes the popup before revoking preview URLs.
+
+Gallery deletion and Clear all require two presses within five seconds,
+with one confirmation at a time. Hiding the gallery, losing write access or
+removing the target from the list clears it. Clear all is disabled when the
+gallery is empty. Deletion uses one busy state to prevent overlapping writes.
+Delete buttons stay disabled during a write without temporarily dimming.
+Changed lists preserve focus on a surviving card's button.
 ### Color-key shortcuts on webOS 11
 
 `remotekeys.js` offers the four colors when the native key-filter path and the existing remote-button input reader are available. Assignments use the same `remotekeys.json` map, picker and backup part as other keys. `tvweb.js` passes physical button events to `handleColorButton`; `startColorButtons` restores the worker owner before the periodic native-key check. Only Linux codes 398–401 launch a target: the delayed Qt copies from `inputcommon` are ignored. The worker is wanted independently of MQTT while any color is set and released after the last shortcut is cleared or all keys restored. Nothing is offered because observing a press cannot consume its original action. No native library or LG key assignment is changed.
