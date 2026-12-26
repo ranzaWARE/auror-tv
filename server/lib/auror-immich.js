@@ -251,16 +251,27 @@ function albums(cb) {
   });
 }
 
-// place: the city, or the country where that is all Immich knows. country is there beside a city only.
-function asset(id, video, date, city, country) {
+// A video's length in seconds: Immich 3 gives milliseconds, earlier releases '0:01:23.456'.
+function lengthOf(duration) {
+  if (typeof duration === 'number') return Math.round(duration / 1000);
+  var m = /^(\d+):(\d\d):(\d\d(?:\.\d+)?)$/.exec(duration || '');
+  return m ? Math.round(+m[1] * 3600 + +m[2] * 60 + +m[3]) : 0;
+}
+
+/*
+ * place: the city, or the country where that is all Immich knows. country is
+ * there beside a city only, and seconds with a video whose length is known.
+ */
+function asset(id, video, date, city, country, duration) {
   var a = { id: id, video: !!video, date: day(date), place: city || country || null };
   if (city && country) a.country = country;
+  if (video && lengthOf(duration)) a.seconds = lengthOf(duration);
   return a;
 }
 
 /*
  * One album: its name and what is in it, in the album's own order (order:
- * 'desc', newest first, unless set otherwise), each { id, video, date, place }.
+ * 'desc', newest first, unless set otherwise), each { id, video, date, place, seconds }.
  */
 function album(id, cb) {
   if (typeof id !== 'string' || !UUID.test(id)) return cb({ ok: false, error: msg('srv.immich.noAlbum', 'that album is not on Immich') });
@@ -281,7 +292,7 @@ function album(id, cb) {
     if (info && isList(info.assets)) {
       var listed = info.assets.filter(function (a) { return a && UUID.test(String(a.id)); }).map(function (a) {
         var ex = a.exifInfo || {};
-        return asset(a.id, a.type === 'VIDEO', a.localDateTime || a.fileCreatedAt, ex.city, ex.country);
+        return asset(a.id, a.type === 'VIDEO', a.localDateTime || a.fileCreatedAt, ex.city, ex.country, a.duration);
       });
       listed.sort(function (x, y) { return (x.date || '') < (y.date || '') ? (order === 'asc' ? -1 : 1) : (x.date || '') > (y.date || '') ? (order === 'asc' ? 1 : -1) : 0; });
       return answer(listed);
@@ -319,14 +330,14 @@ function timeline(id, order, cb) {
         b.forEach(function (a) {
           if (!a || !UUID.test(String(a.id))) return;
           var ex = a.exifInfo || {};
-          list.push(asset(a.id, a.type === 'VIDEO', a.localDateTime || a.fileCreatedAt, ex.city, ex.country));
+          list.push(asset(a.id, a.type === 'VIDEO', a.localDateTime || a.fileCreatedAt, ex.city, ex.country, a.duration));
         });
       } else if (b && isList(b.id)) {
         // Columns: id[i], isImage[i] and the rest for the same asset.
         b.id.forEach(function (aid, j) {
           if (!UUID.test(String(aid))) return;
           list.push(asset(aid, b.isImage && b.isImage[j] === false, (b.localDateTime && b.localDateTime[j]) || (b.fileCreatedAt && b.fileCreatedAt[j]),
-            b.city && b.city[j], b.country && b.country[j]));
+            b.city && b.city[j], b.country && b.country[j], b.duration && b.duration[j]));
         });
       }
       got[i] = list;

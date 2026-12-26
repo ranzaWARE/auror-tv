@@ -1,7 +1,8 @@
 /*
  * The Immich view's sums, apart from the page so they can be tested: the
  * order of the albums and of an album's photos, the lines of the grid with
- * their headings, how far a zoomed photo moves, and a video's seeking.
+ * their headings, how far a zoomed photo moves and the part of it in view,
+ * the videos before and after one, and a video's seeking.
  * home.html draws with them. Strict ES5, for webOS.
  */
 (function (root) {
@@ -124,6 +125,20 @@
     return { x: Math.max(0, (w * zoom - width) / 2), y: Math.max(0, (h * zoom - height) / 2) };
   }
 
+  // The part of that photo in view, zoomed and moved by x and y: { left, top, width, height } as shares of it.
+  function inView(ratio, zoom, x, y, width, height) {
+    ratio = ratio || width / height;
+    var w = Math.min(width, height * ratio) * zoom, h = Math.min(height, width / ratio) * zoom;
+    var across = Math.min(1, width / w), down = Math.min(1, height / h);
+    return { left: clamp(0.5 - x / w - across / 2, 0, 1 - across), top: clamp(0.5 - y / h - down / 2, 0, 1 - down), width: across, height: down };
+  }
+
+  // The nearest video before (-1) or after (1) the one at i, or -1.
+  function videoNear(list, i, d) {
+    for (i += d; list[i]; i += d) if (list[i].video) return i;
+    return -1;
+  }
+
   function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
 
   // The seconds one press moves a video, longer the longer the key is held (presses so far).
@@ -137,7 +152,7 @@
   }
 
   var api = { ALBUM_SORTS: ALBUM_SORTS, PHOTO_SORTS: PHOTO_SORTS, ZOOMS: ZOOMS, sortAlbums: sortAlbums, photoSort: photoSort, arrange: arrange,
-    lines: lines, lineOf: lineOf, scrollFor: scrollFor, vertical: vertical, panLimits: panLimits, clamp: clamp, seekStep: seekStep, clock: clock };
+    lines: lines, lineOf: lineOf, scrollFor: scrollFor, vertical: vertical, panLimits: panLimits, inView: inView, videoNear: videoNear, clamp: clamp, seekStep: seekStep, clock: clock };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.AurorPhotos = api;
 })(this);

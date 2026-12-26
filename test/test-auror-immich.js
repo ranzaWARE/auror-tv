@@ -79,8 +79,8 @@ var stand = http.createServer(function (req, res) {
   if (u === '/api/albums/' + A1) {
     var info = { id: A1, albumName: 'Lago', order: 'desc' };
     if (old) info.assets = [
-      { id: P2, type: 'IMAGE', fileCreatedAt: '2026-07-20T10:00:00.000Z', exifInfo: { city: 'Malcesine' } },
-      { id: V1, type: 'VIDEO', fileCreatedAt: '2026-07-26T10:00:00.000Z', exifInfo: {} }
+      { id: P2, type: 'IMAGE', fileCreatedAt: '2026-07-20T10:00:00.000Z', duration: '0:00:00.00000', exifInfo: { city: 'Malcesine' } },
+      { id: V1, type: 'VIDEO', fileCreatedAt: '2026-07-26T10:00:00.000Z', duration: '1:02:03.900', exifInfo: {} }
     ];
     return json(200, info);
   }
@@ -89,7 +89,7 @@ var stand = http.createServer(function (req, res) {
   }
   if (u === '/api/timeline/bucket?albumId=' + A1 + '&order=desc&timeBucket=2026-07-01') {
     return json(200, { id: [V1, P2, P1], isImage: [false, true, true], fileCreatedAt: ['2026-07-26T10:00:00.000Z', '2026-07-20T10:00:00.000Z', '2026-07-12T10:00:00.000Z'],
-      city: [null, 'Malcesine', 'Garda'], country: ['Italia', 'Italia', 'Italia'] });
+      city: [null, 'Malcesine', 'Garda'], country: ['Italia', 'Italia', 'Italia'], duration: [83456, null, null] });
   }
   if (u === '/api/assets/' + P1 + '/thumbnail?size=preview') {
     res.writeHead(200, { 'Content-Type': 'image/jpeg' });
@@ -192,7 +192,7 @@ step('an album from the timeline, newest first, videos and places marked', funct
     assert.ok(r.ok, r.error);
     assert.strictEqual(r.name, 'Lago');
     assert.deepEqual(r.assets, [
-      { id: V1, video: true, date: '2026-07-26', place: 'Italia' },
+      { id: V1, video: true, date: '2026-07-26', place: 'Italia', seconds: 83 },
       { id: P2, video: false, date: '2026-07-20', place: 'Malcesine', country: 'Italia' },
       { id: P1, video: false, date: '2026-07-12', place: 'Garda', country: 'Italia' }
     ]);
@@ -214,6 +214,7 @@ step('from Immich 1, the album comes with what is in it', function (done) {
   var before = asked.length;
   immich.album(A1, function (r) {
     assert.deepEqual(r.assets.map(function (a) { return a.id; }), [V1, P2]);
+    assert.deepEqual(r.assets.map(function (a) { return a.seconds; }), [3724, undefined], 'its videos\' lengths, written as hours, minutes and seconds');
     assert.strictEqual(r.assets[0].video, true);
     assert.ok(!asked.slice(before).some(function (a) { return /timeline/.test(a); }), 'the timeline is not asked');
     done();

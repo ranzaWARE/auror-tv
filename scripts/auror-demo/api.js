@@ -51,7 +51,7 @@
   // Immich's albums: the build's landscapes and posters stand in for the photos.
   var immich = { linked: true, saverAlbum: null };
   var ALBUMS = [
-    { id: 'a1', name: 'Estate al lago', cover: 'photo1', from: '2026-07-12', to: '2026-07-26', places: ['Garda', 'Malcesine', 'Riva del Garda'] },
+    { id: 'a1', name: 'Estate al lago', cover: 'photo1', from: '2026-07-12', to: '2026-07-26', places: ['Garda', 'Malcesine', 'Riva del Garda'], shared: true },
     { id: 'a2', name: 'Montagna', cover: 'photo2', from: '2026-02-01', to: '2026-02-08', places: ['Cortina d’Ampezzo', 'Dobbiaco'] },
     { id: 'a3', name: 'Tramonti', cover: 'photo0', from: '2024-05-03', to: '2026-09-30', places: ['Verona', 'Venezia', null] },
     { id: 'a4', name: 'Notti stellate', cover: 'photo3', from: '2025-08-10', to: '2025-08-12', places: ['Lessinia'] },
@@ -224,7 +224,7 @@
       case '/api/home/immich/status': return immichStatus();
       case '/api/home/immich/albums':
         return { ok: true, albums: ALBUMS.map(function (a) {
-          return { id: a.id, name: a.name, count: albumAssets(a).length, cover: a.cover, from: a.from, to: a.to, shared: false };
+          return { id: a.id, name: a.name, count: albumAssets(a).length, cover: a.cover, from: a.from, to: a.to, shared: !!a.shared };
         }) };
       case '/api/home/immich/album':
         var wanted = (/[?&]id=([^&]+)/.exec(url) || [])[1], hit = null;

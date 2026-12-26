@@ -938,21 +938,45 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   </div>
   <div id="haCam"><img id="haCamImg" alt=""><div id="haCamName"></div></div>
 
+  <!-- data-icon: drawn by phIcon. data-h, data-s, data-p and data-b: what the pointer is on, for photosPointer. -->
   <section id="photos">
-    <div class="kick" translate="no">Immich</div>
-    <h2 id="phTitle"></h2>
-    <div id="phSub"></div>
-    <div id="phSort"></div>
-    <div class="gwrap" id="phWrap"><div id="phGrid"></div><div id="phEmpty"></div></div>
+    <div id="phView">
+      <div class="gwrap" id="phWrap"><div id="phGrid"></div><div id="phEmpty"></div></div>
+      <div id="phShelf">
+        <div id="phCover"><img id="phCoverPic" alt=""></div>
+        <span id="phBack" data-h="back" role="button"><i data-icon="prev"></i><span data-t="home.immich.albums">Albums</span></span>
+        <div id="phHead">
+          <div class="kick" translate="no">Immich</div>
+          <h2 id="phTitle"></h2>
+          <div id="phFacts"></div>
+        </div>
+      </div>
+      <div id="phCorner">
+        <span class="topbtn" id="phSort" data-h="sort" role="button"><i data-icon="sort"></i><span id="phSortName"></span></span>
+        <span class="topbtn" id="phSlides" data-h="slides" role="button" aria-label="Slideshow" data-t-aria-label="home.immich.slideshow"><i data-icon="slides"></i></span>
+        <div id="phWhen"><div id="phClock">&mdash;</div><div id="phDate">&mdash;</div></div>
+      </div>
+    </div>
+    <div id="phPanel" role="dialog" aria-label="Sort by" data-t-aria-label="home.immich.sort">
+      <div class="kick" id="phPanelKick"></div>
+      <h2 data-t="home.immich.sort">Sort by</h2>
+      <div id="phOrders"></div>
+      <p id="phPanelNote"></p>
+    </div>
   </section>
   <div id="viewer">
     <div id="vwPic"></div>
     <video id="vwVideo" preload="none"></video>
-    <i class="play"></i>
     <i id="vwWait"></i>
-    <div id="vwInfo"><div id="vwWhen"></div><div id="vwWhere"></div><div id="vwPos"></div>
-      <div id="vwBar"><i id="vwState"></i><span id="vwNow"></span><div id="vwTrack"><i id="vwLine"></i><i id="vwLoaded"></i><i id="vwDone"></i></div><span id="vwLength"></span></div>
-      <div id="vwHint"></div></div>
+    <div id="vwInfo">
+      <span class="vb" id="vwClose" data-b="close" role="button" aria-label="Back to the photos" data-t-aria-label="home.immich.back"><i data-icon="prev"></i></span>
+      <div id="vwText"><div id="vwWhen"></div><div id="vwWhere"><i data-icon="place"></i><span id="vwPlace"></span></div></div>
+      <div id="vwPos"></div>
+      <div id="vwMove"><i data-icon="move"></i><span id="vwMoveText"></span></div>
+      <div id="vwMap"><i id="vwMapBox"></i></div>
+      <div id="vwBar"><span id="vwNow"></span><div id="vwTrack"><i id="vwLine"></i><i id="vwLoaded"></i><i id="vwDone"></i></div><span id="vwLength"></span></div>
+      <div id="vwBtns"></div>
+    </div>
   </div>
 
   <section id="haCard" role="dialog" aria-modal="true"></section>
@@ -2882,8 +2906,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     $('hm').textContent = p[0];
     $('mer').textContent = p[1];
     $('mer').hidden = !p[1];
-    $('setClock').textContent = p[0] + (p[1] ? ' ' + p[1] : '');
-    $('dateText').textContent = $('setDate').textContent = dateText(d);
+    $('setClock').textContent = $('phClock').textContent = p[0] + (p[1] ? ' ' + p[1] : '');
+    $('dateText').textContent = $('setDate').textContent = $('phDate').textContent = dateText(d);
     // The guide has a clock of its own in its header.
     if (iptv.guide.open) {
       var time = hm(d), date = $('dateText').textContent;
@@ -5386,23 +5410,73 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   // ---------------------------------------------------------------- Immich
 
   /*
-   * The Immich tile's albums, over Home: the albums four to a line, an
-   * album's photos and videos six to a line, both in the order chosen above
-   * them, and one full screen, which can be zoomed into, or played when it is
-   * a video. Only the lines near the focus are drawn, since an album may hold
-   * thousands. The sums are in auror-photos.js. Pictures and videos come
-   * through the server (lib/auror-immich), which has the key.
+   * The Immich tile's albums, over Home and built as it is: a Top Shelf with
+   * the album in focus over the albums, four to a line, and an album's photos
+   * and videos, six to a line, under its name. Up from the first line are the
+   * buttons in the corner: the order, chosen in a panel at the right as the
+   * search's is, and the slideshow. A photo or video opens full screen over
+   * its own buttons, reached with Down; the keys also act without them. Only
+   * the lines near the focus are drawn, since an album may hold thousands. The
+   * sums are in auror-photos.js. Pictures and videos come through the server
+   * (lib/auror-immich), which has the key.
    */
-  var PH_VIEW_H = 780, PH_HEAD_H = 64, PH_SLIDE_MS = 6000, PH_INFO_MS = 4000;
+  var PH_HEAD_H = 66, PH_SLIDE_MS = 6000, PH_INFO_MS = 4000, PH_BUTTONS_MS = 8000;
   var KEY_PLAY = 415, KEY_PAUSE = 19, KEY_REWIND = 412, KEY_FORWARD = 417;
   var PH_SORT_KEY = 'glasshouse.immich.sort';
-  // list, lines and groups: what is on the grid, in its order. bar: the order in focus above it, or -1.
+  /*
+   * list, lines and groups: what is on the grid, in its order. btn: the button
+   * in focus, in the corner or full screen, or ''. menu: the order in focus in
+   * its panel, or -1 while it is closed. direct: the video was opened from the
+   * grid, which Back goes back to.
+   */
   var photos = { open: false, level: 'albums', albums: null, error: '', album: null, albumCol: 0, col: 0,
-    list: [], groups: null, lines: [], sort: readPhotoSort(), bar: -1,
-    viewer: false, at: 0, slide: null, req: 0, drawn: {}, top: 0, info: null, playing: false,
+    list: [], groups: null, lines: [], sort: readPhotoSort(), btn: '', menu: -1, cover: null, coverTimer: null,
+    viewer: false, at: 0, slide: null, req: 0, drawn: {}, top: 0, info: null, playing: false, direct: false, buttons: '',
     zoom: 0, panX: 0, panY: 0, ratio: 0, sharp: null, sharpImg: null, sharpTimer: null, seekTo: null, seekTimer: null, seekAt: 0, seekRun: 0 };
 
+  // Paths on a grid of 24; an order's icon has the order's name.
+  var PH_CALENDAR = 'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM3 10h18M8 3v4M16 3v4';
+  var PH_LENS = 'M4 10.5a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M15.5 15.5L21 21M7.5 10.5h6';
+  var PH_ICONS = {
+    sort: 'M7 5v14M3.5 15.5L7 19l3.5-3.5M13.5 6.5H21M13.5 12H19M13.5 17.5h3.5',
+    added: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M12 7v5l3.5 2',
+    name: 'M3.2 17L7 7l3.8 10M4.5 13.6h5M14.2 7h6.3l-6.3 10h6.3',
+    newest: PH_CALENDAR + 'M12 12.4v5.4M9.4 15.4l2.6 2.6 2.6-2.6',
+    oldest: PH_CALENDAR + 'M12 18.2v-5.4M9.4 15.2l2.6-2.6 2.6 2.6',
+    count: 'M5 8h10a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2zM7 4.5h12a2 2 0 0 1 2 2V16M3.4 18.4l4.4-4.2 3.2 3 2-1.8 3.6 3.4',
+    place: 'M12 21.2s7-6.2 7-11.6a7 7 0 1 0-14 0c0 5.4 7 11.6 7 11.6zM9.5 9.6a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0',
+    type: 'M12 3.4l4.2 7H7.8zM3.4 17.2a3.6 3.6 0 1 0 7.2 0a3.6 3.6 0 1 0-7.2 0M14.8 13.6h4.8a1.2 1.2 0 0 1 1.2 1.2v4.8a1.2 1.2 0 0 1-1.2 1.2h-4.8a1.2 1.2 0 0 1-1.2-1.2v-4.8a1.2 1.2 0 0 1 1.2-1.2z',
+    slides: 'M5 4.5h14a2 2 0 0 1 2 2V15a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6.5a2 2 0 0 1 2-2zM10.2 8v5.5l4.4-2.75zM8.5 20.5h7',
+    zoomIn: PH_LENS + 'M10.5 7.5v6',
+    zoomOut: PH_LENS,
+    whole: 'M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15',
+    move: 'M12 3v18M3 12h18M9.5 5.5L12 3l2.5 2.5M9.5 18.5L12 21l2.5-2.5M5.5 9.5L3 12l2.5 2.5M18.5 9.5L21 12l-2.5 2.5',
+    prev: 'M15 5l-7 7 7 7',
+    next: 'M9 5l7 7-7 7',
+    play: 'M8 5.5l11 6.5-11 6.5z',
+    pause: 'M8.6 6v12M15.4 6v12',
+    back10: 'M4.3 7.6A9.2 9.2 0 1 1 2.8 12.4M4 3v4.8h4.8',
+    fwd10: 'M19.7 7.6A9.2 9.2 0 1 0 21.2 12.4M20 3v4.8h-4.8',
+    photo: 'M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM6.9 10a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M21 15.6l-4.8-4.8L8.4 19',
+    video: 'M5 7h9a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM16 11l5-3v8l-5-3',
+    date: PH_CALENDAR,
+    people: 'M5.5 8a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0-7 0M2.5 20a6.5 6.5 0 0 1 13 0M16 4.8a3.5 3.5 0 0 1 0 6.5M18 14.3a6.5 6.5 0 0 1 3.5 5.7',
+    check: 'M5 12.5l4.6 4.6L19 7.4'
+  };
+  function phIcon(name) {
+    return '<svg class="phi i-' + name + '" viewBox="0 0 24 24" aria-hidden="true"><path d="' + PH_ICONS[name] + '"/>' +
+      (/10$/.test(name) ? '<text x="12" y="15.3">10</text>' : '') + '</svg>';
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('[data-icon]'), function (el) { el.innerHTML = phIcon(el.getAttribute('data-icon')); });
+  $('phCoverPic').onload = function () { this.className = 'in'; };
+
   function immichPic(id, size) { return '/api/home/immich/thumb?id=' + encodeURIComponent(id) + '&size=' + size; }
+
+  // A class of an element's on or off, the others kept.
+  function phClass(id, name, on) {
+    var el = $(id), cls = el.className.replace(new RegExp(' ' + name + '\\b', 'g'), '') + (on ? ' ' + name : '');
+    if (el.className !== cls) el.className = cls;
+  }
 
   // The orders last chosen, { albums, photos }: with none, the album last added to first, and each album its own.
   function readPhotoSort() {
@@ -5411,17 +5485,26 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     return kept && typeof kept === 'object' ? kept : {};
   }
 
-  // A day as the TV's language writes it; with month, only its month and year.
-  function photoDate(s, month) {
+  // A day as the TV's language writes it; part 'month' for its month and year, 'name' for the month alone.
+  function photoDate(s, part) {
     var m = /^(\d{4})-(\d\d)-(\d\d)/.exec(s || '');
     if (!m) return '';
     var d = new Date(+m[1], +m[2] - 1, +m[3]), lang = (window.I18N && I18N.lang) ? I18N.lang() : 'en';
-    try { return d.toLocaleDateString(lang === 'en' ? undefined : lang, month ? { month: 'long', year: 'numeric' } : { day: 'numeric', month: 'long', year: 'numeric' }); }
-    catch (e) { return s.slice(0, month ? 7 : 10); }
+    var how = part === 'name' ? { month: 'long' } : part ? { month: 'long', year: 'numeric' } : { day: 'numeric', month: 'long', year: 'numeric' };
+    try { return d.toLocaleDateString(lang === 'en' ? undefined : lang, how); }
+    catch (e) { return s.slice(0, part ? 7 : 10); }
   }
 
+  // An album's months, the year once where it is one: 'July – August 2026'.
+  function photoSpan(from, to) {
+    var first = photoDate(from, 'month'), last = photoDate(to, 'month');
+    if (!first || !last || first === last) return first || last;
+    return (from.slice(0, 4) === to.slice(0, 4) ? photoDate(from, 'name') : first) + ' – ' + last;
+  }
+
+  // view: how much of the grid shows under the shelf (#phWrap).
   function phLayout() {
-    return photos.level === 'albums' ? { cols: 4, w: 384, gap: 40, pitch: 330 } : { cols: 6, w: 256, gap: 24, pitch: 168 };
+    return photos.level === 'albums' ? { cols: 4, w: 390, gap: 40, pitch: 305, view: 708 } : { cols: 6, w: 260, gap: 24, pitch: 170, view: 832 };
   }
   function phList() { return photos.list; }
   function phCol() { return photos.level === 'albums' ? photos.albumCol : photos.col; }
@@ -5455,23 +5538,16 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   function choosePhotoSort(how) {
     photos.sort[photos.level === 'albums' ? 'albums' : 'photos'] = how;
     try { window.localStorage.setItem(PH_SORT_KEY, JSON.stringify(photos.sort)); } catch (e) {}
+    closeSortPanel();
     setPhCol(0);
     renderPhotos();
-  }
-
-  // A group's heading, from its first photo.
-  function phHeading(a) {
-    var how = phSortNow();
-    if (how === 'type') return a.video ? t('home.immich.videos', 'Videos') : t('home.immich.photos', 'Photos');
-    if (how === 'place') return a.place ? a.place + (a.country ? ', ' + a.country : '') : t('home.immich.noPlace', 'No place');
-    return photoDate(a.date, true) || t('home.immich.noDate', 'No date');
   }
 
   function openPhotos() {
     photos.open = true;
     photos.level = 'albums';
     photos.viewer = false;
-    photos.bar = -1;
+    photos.btn = '';
     stageClass();
     renderPhotos();
     var req = ++photos.req;
@@ -5486,6 +5562,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
 
   function closePhotos() {
     closeViewer();
+    closeSortPanel();
     photos.open = false;
     photos.req++;
     $('phGrid').innerHTML = '';
@@ -5508,55 +5585,85 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
         photos.album = r;
         photos.error = '';
       }
+      photos.album.from = a.from;
+      photos.album.to = a.to;
       renderPhotos();
     });
   }
 
   function renderPhotos() {
     arrangePhotos();
-    var list = phList(), albums = photos.level === 'albums', loading = phLoading();
-    $('phTitle').textContent = albums ? t('home.immich.albums', 'Albums') : photos.album.name;
-    $('phSub').textContent = loading ? t('home.immich.loading', 'Loading…') : photos.error ? photos.error
-      : albums ? (list.length === 1 ? t('home.immich.oneAlbum', '1 album') : t('home.immich.nAlbums', '{n} albums', { n: list.length }))
-      : (list.length === 1 ? t('home.immich.oneItem', '1 photo or video') : t('home.immich.nItems', '{n} photos and videos', { n: list.length }));
-    $('phEmpty').textContent = !loading && !photos.error && !list.length
-      ? (albums ? t('home.immich.noAlbums', 'No albums on Immich yet.') : t('home.immich.emptyAlbum', 'This album is empty.')) : '';
-    drawPhotoSort();
+    var list = phList(), albums = photos.level === 'albums', shown = cornerButtons(), how = phSortName(phSortNow());
+    phClass('photos', 'albums', albums);
+    phClass('photos', 'album', !albums);
+    $('phEmpty').textContent = phLoading() || photos.error || list.length ? ''
+      : albums ? t('home.immich.noAlbums', 'No albums on Immich yet.') : t('home.immich.emptyAlbum', 'This album is empty.');
+    $('phSortName').textContent = how;
+    $('phSort').setAttribute('aria-label', t('home.immich.sortNow', 'Sort by: {how}', { how: how }));
+    for (var name in PH_CORNER) $(PH_CORNER[name]).style.display = shown.indexOf(name) === -1 ? 'none' : '';
+    // With nothing on the grid, the way back is what OK does.
+    if (shown.indexOf(photos.btn) === -1) photos.btn = '';
+    if (!list.length && !phLoading() && shown.length) photos.btn = shown[0];
+    drawCorner();
+    drawShelf();
     drawGrid(true);
   }
 
-  // The orders above the grid, once there is something to order.
-  function drawPhotoSort() {
-    var now = phSortNow();
-    if (phList().length < 2) photos.bar = -1;
-    $('phSort').innerHTML = phList().length < 2 ? '' : '<span class="pl">' + esc(t('home.immich.sort', 'Sort by')) + '</span>' + phSorts().map(function (how, i) {
-      return '<span class="ps' + (how === now ? ' on' : '') + (i === photos.bar ? ' focus' : '') + '" data-s="' + i + '">' + esc(phSortName(how)) + '</span>';
-    }).join('');
+  // The album's name and what it holds: the one in focus, or the one open.
+  function drawShelf() {
+    var albums = photos.level === 'albums', it = albums ? phList()[phCol()] : photos.album, facts = [], span = it && photoSpan(it.from, it.to);
+    $('phTitle').textContent = it ? it.name || '—' : t('home.immich.albums', 'Albums');
+    if (phLoading()) facts.push(['', t('home.immich.loading', 'Loading…')]);
+    else if (photos.error) facts.push(['', photos.error]);
+    else if (it) {
+      if (albums) facts.push(['photo', it.count === 1 ? t('home.immich.oneItem', '1 photo or video') : t('home.immich.nItems', '{n} photos and videos', { n: it.count })]);
+      else {
+        var videos = it.assets.filter(function (a) { return a.video; }).length, stills = it.assets.length - videos;
+        if (stills) facts.push(['photo', stills === 1 ? t('home.immich.onePhoto', '1 photo') : t('home.immich.nPhotos', '{n} photos', { n: stills })]);
+        if (videos) facts.push(['video', videos === 1 ? t('home.immich.oneVideo', '1 video') : t('home.immich.nVideos', '{n} videos', { n: videos })]);
+      }
+      if (span) facts.push(['date', span]);
+      if (it.shared) facts.push(['people', t('home.immich.shared', 'Shared')]);
+    }
+    $('phFacts').innerHTML = facts.map(function (f) { return '<span class="fact">' + (f[0] ? phIcon(f[0]) : '') + '<span>' + esc(f[1]) + '</span></span>'; }).join('');
+    if (albums) showCover(it && it.cover);
+  }
+
+  // The cover behind the name, once the focus rests: a key held along the albums would load each one.
+  function showCover(id) {
+    var pic = $('phCoverPic');
+    clearTimeout(photos.coverTimer);
+    if (photos.cover === (id || null)) return;
+    photos.coverTimer = setTimeout(function () {
+      photos.cover = id || null;
+      pic.className = '';
+      if (id) pic.src = immichPic(id, 'preview'); else pic.removeAttribute('src');
+    }, photos.cover ? 160 : 0);
   }
 
   function phTile(it, i, line, L) {
-    var el = document.createElement('div');
-    el.className = 'ph' + (photos.level === 'albums' ? ' alb' : ' as');
+    var el = document.createElement('div'), albums = photos.level === 'albums', pic = albums ? it.cover : it.id;
+    el.className = 'ph' + (albums ? ' alb' : ' as');
     el.setAttribute('data-p', i);
     el.style.left = (i - line.from) * (L.w + L.gap) + 'px';
     el.style.top = line.y + 'px';
-    if (photos.level === 'albums') {
-      var from = photoDate(it.from, true), to = photoDate(it.to, true);
-      var when = from ? from + (to && to !== from ? ' – ' + to : '') : '';
-      el.innerHTML = '<span class="cv">' + (it.cover ? '<img src="' + immichPic(it.cover, 'preview') + '" alt="">' : '') + '</span>' +
-        '<div class="an">' + esc(it.name || '—') + '</div>' +
-        '<div class="am">' + esc((it.count === 1 ? t('home.immich.oneItem', '1 photo or video') : t('home.immich.nItems', '{n} photos and videos', { n: it.count })) + (when ? ' · ' + when : '')) + '</div>';
-    } else {
-      el.innerHTML = '<img src="' + immichPic(it.id, 'thumbnail') + '" alt="">' + (it.video ? '<i class="play"></i>' : '');
-    }
+    el.innerHTML = '<span class="cv">' + (pic ? '<img src="' + immichPic(pic, albums ? 'preview' : 'thumbnail') + '" alt="">' : phIcon('photo')) +
+      (it.shared ? '<span class="sh">' + phIcon('people') + '</span>' : '') +
+      (it.video ? '<span class="len">' + phIcon('play') + (it.seconds ? AurorPhotos.clock(it.seconds) : '') + '</span>' : '') + '</span>' +
+      (albums ? '<span class="an"><span class="at">' + esc(it.name || '—') + '</span><span class="n">' + phIcon('photo') + it.count + '</span></span>' : '');
     return el;
   }
 
+  // A group's heading, from its first photo, and how many it has.
   function phHead(line) {
-    var el = document.createElement('div');
+    var el = document.createElement('div'), how = phSortNow(), next = photos.groups[line.head + 1], a = photos.groups[line.head].first;
     el.className = 'phh';
     el.style.top = line.top + 'px';
-    el.textContent = phHeading(photos.groups[line.head].first);
+    el.innerHTML = phIcon(how === 'type' ? (a.video ? 'video' : 'photo') : how === 'place' ? 'place' : 'date') + '<span class="hl">' +
+      esc(how === 'type' ? (a.video ? t('home.immich.videos', 'Videos') : t('home.immich.photos', 'Photos'))
+        : how === 'place' ? (a.place ? a.place + (a.country ? ', ' + a.country : '') : t('home.immich.noPlace', 'No place'))
+        : photoDate(a.date, 'month') || t('home.immich.noDate', 'No date')) +
+      '</span><span class="n">' + ((next ? next.at : phList().length) - line.from) + '</span>';
     return el;
   }
 
@@ -5564,7 +5671,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   function drawGrid(reset) {
     var grid = $('phGrid'), L = phLayout(), list = phList(), all = photos.lines, c = phCol(), wanted = {};
     if (reset) { grid.innerHTML = ''; photos.drawn = {}; photos.top = 0; }
-    photos.top = AurorPhotos.scrollFor(all, AurorPhotos.lineOf(all, c), photos.top, L.pitch, PH_VIEW_H);
+    photos.top = AurorPhotos.scrollFor(all, AurorPhotos.lineOf(all, c), photos.top, L.pitch, L.view);
     var end = all[all.length - 1];
     grid.style.height = (end ? end.y + L.pitch : 0) + 'px';
     grid.style.webkitTransform = grid.style.transform = 'translateY(' + -photos.top + 'px)';
@@ -5574,11 +5681,11 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
       return photos.drawn[key];
     }
     all.forEach(function (line, n) {
-      if (line.y + L.pitch * 3 <= photos.top || line.top >= photos.top + PH_VIEW_H + L.pitch * 2) return;
+      if (line.y + L.pitch * 3 <= photos.top || line.top >= photos.top + L.view + L.pitch * 2) return;
       if (line.head !== -1) want('h' + n, function () { return phHead(line); });
       for (var i = line.from; i < line.to; i++) {
         var el = want(i, function () { return phTile(list[i], i, line, L); });
-        var cls = el.className.replace(/ focus\b/, '') + (i === c && photos.bar < 0 ? ' focus' : '');
+        var cls = el.className.replace(/ focus\b/, '') + (i === c && !photos.btn ? ' focus' : '');
         if (el.className !== cls) el.className = cls;
       }
     });
@@ -5587,49 +5694,102 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     }
   }
 
-  function focusPhotoSort(i) {
-    photos.bar = i;
-    drawPhotoSort();
+  function focusPhotoTile(i) {
+    setPhCol(i);
+    if (photos.btn) { photos.btn = ''; drawCorner(); }
+    if (photos.level === 'albums') drawShelf();
     drawGrid();
   }
 
+  // -------------------------------------------- the buttons in the corner, and the orders' panel
+
+  var PH_CORNER = { back: 'phBack', sort: 'phSort', slides: 'phSlides' };
+
+  // The ones with something to do, from the left.
+  function cornerButtons() {
+    var n = phList().length, album = photos.level !== 'albums';
+    return (album ? ['back'] : []).concat(n > 1 ? ['sort'] : [], album && n ? ['slides'] : []);
+  }
+
+  function drawCorner() {
+    for (var name in PH_CORNER) phClass(PH_CORNER[name], 'focus', photos.btn === name);
+  }
+
+  function focusCorner(name) {
+    photos.btn = name;
+    drawCorner();
+    drawGrid();
+  }
+
+  function pressCorner(name) {
+    if (name === 'back') return photosBack();
+    if (name === 'sort') return openSortPanel();
+    openViewer(0);
+    toggleSlide();
+  }
+
+  function openSortPanel() {
+    var now = phSortNow(), albums = photos.level === 'albums';
+    $('phPanelKick').textContent = albums ? t('home.immich.albums', 'Albums') : t('home.immich.photosVideos', 'Photos and videos');
+    $('phPanelNote').textContent = albums ? t('home.immich.sortKept', 'The TV remembers the choice.') : t('home.immich.sortKeptAll', 'For every album. The TV remembers the choice.');
+    $('phOrders').innerHTML = phSorts().map(function (how, i) {
+      return '<span class="order' + (how === now ? ' on' : '') + '" id="phOrder' + i + '" data-s="' + i + '" role="button" aria-pressed="' + (how === now) + '">' +
+        phIcon(how) + '<span class="ol">' + esc(phSortName(how)) + '</span>' + (how === now ? phIcon('check') : '') + '</span>';
+    }).join('');
+    phClass('photos', 'sorting', true);
+    focusOrder(phSorts().indexOf(now));
+  }
+
+  function closeSortPanel() {
+    photos.menu = -1;
+    phClass('photos', 'sorting', false);
+  }
+
+  function focusOrder(i) {
+    if (i < 0 || i >= phSorts().length) return;
+    photos.menu = i;
+    phSorts().forEach(function (how, j) { phClass('phOrder' + j, 'focus', j === i); });
+  }
+
+  // -------------------------------------------- the grid's keys
+
   function photosMove(k) {
-    var n = phList().length, c = phCol(), all = photos.lines;
-    if (!n) return;
-    if (photos.bar >= 0) {
-      if (k === KEY.down) focusPhotoSort(-1);
-      else if (k === KEY.left && photos.bar > 0) focusPhotoSort(photos.bar - 1);
-      else if (k === KEY.right && photos.bar < phSorts().length - 1) focusPhotoSort(photos.bar + 1);
+    var all = photos.lines, c = phCol(), corner = cornerButtons(), at = corner.indexOf(photos.btn);
+    if (photos.menu >= 0) return k === KEY.left ? closeSortPanel() : k === KEY.up || k === KEY.down ? focusOrder(photos.menu + (k === KEY.up ? -1 : 1)) : undefined;
+    if (at !== -1) {
+      if (k === KEY.down && phList().length) focusCorner('');
+      else if (k === KEY.left && at > 0) focusCorner(corner[at - 1]);
+      else if (k === KEY.right && at < corner.length - 1) focusCorner(corner[at + 1]);
       return;
     }
+    if (!phList().length) return;
     var line = all[AurorPhotos.lineOf(all, c)], to = c;
     if (k === KEY.left && c > line.from) to--;
     else if (k === KEY.right && c + 1 < line.to) to++;
     else if (k === KEY.up || k === KEY.down) to = AurorPhotos.vertical(all, c, k === KEY.up ? -1 : 1);
-    // Up from the first line, the orders.
-    if (to === -1 && k === KEY.up && n > 1) return focusPhotoSort(phSorts().indexOf(phSortNow()));
-    if (to === c || to === -1) return;
-    setPhCol(to);
-    drawGrid();
+    if (to === -1 && k === KEY.up && corner.length) return focusCorner(corner.indexOf('sort') !== -1 ? 'sort' : corner[0]);
+    if (to !== c && to !== -1) focusPhotoTile(to);
   }
 
   function photosKey(k) {
     if (photos.viewer) return viewerKey(k);
-    if (k === KEY.ok) {
-      if (photos.bar >= 0) return choosePhotoSort(phSorts()[photos.bar]);
-      var list = phList(), c = phCol();
-      if (!list[c]) return;
-      return photos.level === 'albums' ? openAlbum(list[c]) : openViewer(c);
-    }
-    photosMove(k);
+    if (k !== KEY.ok) return photosMove(k);
+    if (photos.menu >= 0) return choosePhotoSort(phSorts()[photos.menu]);
+    if (photos.btn) return pressCorner(photos.btn);
+    var c = phCol(), it = phList()[c];
+    if (!it) return;
+    if (photos.level === 'albums') return openAlbum(it);
+    openViewer(c);
+    if (it.video) playVideo(true);
   }
 
-  // A step at a time: a zoomed photo whole again, a video stopped, the grid, the albums, Home.
+  // A step at a time: the orders' panel, a zoomed photo whole again, a video stopped, the grid, the albums, Home.
   function photosBack() {
+    if (photos.menu >= 0) return closeSortPanel();
     if (photos.viewer && photos.zoom) return zoomTo(0);
-    if (photos.viewer && photos.playing) { stopVideo(); return showInfo(); }
+    if (photos.viewer && photos.playing && !photos.direct) { stopVideo(); return showInfo(); }
     if (photos.viewer) return closeViewer();
-    photos.bar = -1;
+    photos.btn = '';
     if (photos.level === 'album') {
       photos.req++;
       photos.level = 'albums';
@@ -5642,14 +5802,13 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
 
   // -------------------------------------------- full screen
 
-  function vwClass(name, on) {
-    var vw = $('viewer'), cls = vw.className.replace(new RegExp(' ' + name + '\\b', 'g'), '') + (on ? ' ' + name : '');
-    if (vw.className !== cls) vw.className = cls;
-  }
+  function vwClass(name, on) { phClass('viewer', name, on); }
 
   function openViewer(i) {
     photos.viewer = true;
     photos.at = i;
+    photos.btn = '';
+    drawCorner();
     stageClass();
     showAsset();
   }
@@ -5660,6 +5819,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     stopVideo();
     resetZoom();
     photos.viewer = false;
+    photos.btn = '';
     $('vwPic').style.backgroundImage = '';
     clearTimeout(photos.info);
     stageClass();
@@ -5668,49 +5828,62 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     drawGrid();
   }
 
-  function showAsset() {
+  // passing: the slideshow's next one, not one asked for.
+  function showAsset(passing) {
     var list = phList(), a = list[photos.at];
     if (!a) return;
     stopVideo();
     resetZoom();
     var pic = $('vwPic'), small = immichPic(a.id, 'thumbnail'), big = immichPic(a.id, 'preview');
     // The small one at once, from the grid's cache; the large one once it is in.
-    pic.style.backgroundImage = 'url(' + small + ')';
+    pic.style.backgroundImage = $('vwMap').style.backgroundImage = 'url(' + small + ')';
     var img = new Image(), at = photos.at;
     photos.ratio = 0;
     img.onload = function () {
       if (!photos.viewer || photos.at !== at) return;
       photos.ratio = img.naturalWidth / img.naturalHeight || 0;
       if (photos.sharp !== a.id) pic.style.backgroundImage = 'url(' + big + ')';
+      drawMap();
     };
     img.src = big;
     [photos.at - 1, photos.at + 1].forEach(function (j) { if (list[j]) new Image().src = immichPic(list[j].id, 'preview'); });
     $('vwWhen').textContent = photoDate(a.date);
-    $('vwWhere').textContent = a.place || '';
-    vwClass('video', a.video);
-    showInfo();
+    $('vwPlace').textContent = a.place || '';
+    $('vwWhere').style.display = a.place ? '' : 'none';
+    showInfo(passing === true);
   }
 
-  // The date, place and keys for a few seconds; for as long as a video is paused.
-  function showInfo() {
-    var a = phList()[photos.at], held = photos.playing && $('vwVideo').paused;
+  /*
+   * The date, place and buttons for a few seconds; for as long as a video is
+   * paused or waits to be played. The slideshow's next photo brings the date
+   * back alone.
+   */
+  function showInfo(passing) {
+    var a = phList()[photos.at], v = $('vwVideo');
     if (!a) return;
-    $('vwPos').textContent = (photos.at + 1) + ' / ' + phList().length + (photos.slide ? '  ·  ' + t('home.immich.slideshow', 'Slideshow') : '') +
-      (photos.zoom ? '  ·  ' + AurorPhotos.ZOOMS[photos.zoom] + '×' : '');
-    $('vwHint').textContent = held ? t('home.immich.hintPaused', 'Left and right: back and forward · OK: play · Back: stop')
-      : photos.playing ? t('home.immich.hintPlaying', 'Left and right: back and forward · OK: pause · Back: stop')
-      : a.video ? t('home.immich.hintVideo', 'OK: play') : photos.zoom ? t('home.immich.hintZoomed', 'Arrows: move · OK: closer · Back: whole photo')
-      : t('home.immich.hintPhoto', 'Up: zoom · OK: slideshow');
+    var held = photos.playing ? v.paused : a.video && !photos.slide;
+    if (!passing) vwClass('bare', false);
+    else if (/ quiet\b/.test($('viewer').className)) vwClass('bare', true);
+    vwClass('zoomed', !!photos.zoom);
+    $('vwPos').innerHTML = phIcon(a.video ? 'video' : 'photo') + '<span>' + (photos.at + 1) + ' / ' + phList().length + '</span>';
+    drawViewerButtons();
+    $('vwMoveText').textContent = photos.btn && photos.btn !== 'close' ? t('home.immich.moveUp', 'Up to move the photo') : t('home.immich.move', 'Move with the arrows');
     vwClass('quiet', false);
     clearTimeout(photos.info);
-    if (!held) photos.info = setTimeout(function () { vwClass('quiet', true); }, PH_INFO_MS);
+    if (!held) photos.info = setTimeout(hideInfo, photos.btn ? PH_BUTTONS_MS : PH_INFO_MS);
   }
 
-  function stepAsset(d) {
+  function hideInfo() {
+    photos.btn = '';
+    drawViewerButtons();
+    vwClass('quiet', true);
+  }
+
+  function stepAsset(d, passing) {
     var n = phList().length, to = photos.at + d;
     if (to < 0 || to >= n) return false;
     photos.at = to;
-    showAsset();
+    showAsset(passing);
     return true;
   }
 
@@ -5720,18 +5893,95 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   }
 
   function toggleSlide() {
-    if (photos.slide) {
-      stopSlide();
-      toast(t('home.immich.slideStopped', 'Slideshow paused'));
-    } else {
-      photos.slide = setInterval(function () {
-        if (!photos.viewer) return stopSlide();
-        // At the end it starts again from the first.
-        if (!stepAsset(1)) { photos.at = 0; showAsset(); }
-      }, PH_SLIDE_MS);
-      toast(t('home.immich.slideStarted', 'Slideshow'), t('home.immich.slideDesc', 'A photo every six seconds. OK pauses it'));
+    if (photos.slide) stopSlide();
+    else photos.slide = setInterval(function () {
+      if (!photos.viewer) return stopSlide();
+      // At the end it starts again from the first.
+      if (!stepAsset(1, true)) { photos.at = 0; showAsset(true); }
+    }, PH_SLIDE_MS);
+    showInfo();
+  }
+
+  // -------------------------------------------- its buttons
+
+  // What the buttons at the bottom are, for what is shown: off is one with nothing to do now, on one that is under way.
+  function viewerButtons() {
+    var list = phList(), a = list[photos.at];
+    var play = { id: 'play', icon: 'play', label: t('home.immich.play', 'Play'), big: true };
+    if (photos.playing) {
+      if (!$('vwVideo').paused) { play.icon = 'pause'; play.label = t('home.immich.pause', 'Pause'); }
+      return [{ id: 'prev', icon: 'prev', label: t('home.immich.prevVideo', 'Previous video'), off: AurorPhotos.videoNear(list, photos.at, -1) === -1 },
+        { id: 'back10', icon: 'back10', label: t('home.immich.back10', 'Back 10 seconds') }, play,
+        { id: 'fwd10', icon: 'fwd10', label: t('home.immich.fwd10', 'Forward 10 seconds') },
+        { id: 'next', icon: 'next', label: t('home.immich.nextVideo', 'Next video'), off: AurorPhotos.videoNear(list, photos.at, 1) === -1 }];
     }
-    showAsset();
+    var closer = { id: 'zoomIn', icon: 'zoomIn', label: t('home.immich.zoomIn', 'Zoom in'), off: photos.zoom === AurorPhotos.ZOOMS.length - 1 };
+    if (photos.zoom) {
+      return [{ id: 'zoomOut', icon: 'zoomOut', label: t('home.immich.zoomOut', 'Zoom out') }, { text: AurorPhotos.ZOOMS[photos.zoom] + '×' }, closer,
+        { id: 'whole', icon: 'whole', label: t('home.immich.whole', 'Whole photo') }];
+    }
+    var slides = photos.slide ? { id: 'slides', icon: 'pause', label: t('home.immich.slideStop', 'Stop the slideshow'), on: true }
+      : { id: 'slides', icon: 'slides', label: t('home.immich.slideshow', 'Slideshow') };
+    return [{ id: 'prev', icon: 'prev', label: t('home.immich.prev', 'Previous'), off: !photos.at }].concat(a.video && !photos.slide ? [play] : a.video ? [slides] : [slides, closer],
+      [{ id: 'next', icon: 'next', label: t('home.immich.next', 'Next'), off: photos.at === list.length - 1 }]);
+  }
+
+  // The names of the ones that can be pressed now, from the left.
+  function readyButtons() { return viewerButtons().filter(function (b) { return b.id && !b.off; }).map(function (b) { return b.id; }); }
+
+  // The first of these names that can be.
+  function viewerButton(names) {
+    var there = readyButtons();
+    return names.filter(function (name) { return there.indexOf(name) !== -1; })[0] || '';
+  }
+
+  // Made again only when they change, so that the ring moves from one to the next.
+  function drawViewerButtons() {
+    var all = viewerButtons(), now = JSON.stringify(all);
+    // The one in focus has gone, or has nothing left to do.
+    if (photos.btn && photos.btn !== 'close') photos.btn = viewerButton([photos.btn, 'zoomIn', 'zoomOut', 'play', 'slides']);
+    if (photos.buttons !== now) {
+      photos.buttons = now;
+      $('vwBtns').innerHTML = all.map(function (b) {
+        return b.text ? '<span class="vt">' + b.text + '</span>' : '<span class="vb' + (b.big ? ' big' : '') + (b.on ? ' on' : '') + (b.off ? ' off"' : '" data-b="' + b.id + '"') +
+          ' id="vb-' + b.id + '" role="button" aria-label="' + esc(b.label) + '">' + phIcon(b.icon) + '<b>' + esc(b.label) + '</b></span>';
+      }).join('');
+    }
+    all.forEach(function (b) { if (b.id) phClass('vb-' + b.id, 'focus', photos.btn === b.id); });
+    phClass('vwClose', 'focus', photos.btn === 'close');
+  }
+
+  function focusViewerButton(name) {
+    photos.btn = name;
+    showInfo();
+  }
+
+  // Down from the photo or video: what OK does there.
+  function firstViewerButton() { return viewerButton(['play', 'slides', 'zoomIn', 'zoomOut']); }
+
+  function pressViewerButton(name) {
+    var d = name === 'prev' || name === 'back10' ? -1 : 1;
+    if (name === 'close') return closeViewer();
+    if (name === 'play') return photos.playing ? playOrPause() : playVideo(false);
+    if (name === 'slides') return toggleSlide();
+    if (name === 'zoomIn' || name === 'zoomOut') return zoomTo(photos.zoom + (name === 'zoomIn' ? 1 : -1));
+    if (name === 'whole') return zoomTo(0);
+    if (name === 'back10' || name === 'fwd10') return seekVideoBy(d, 10);
+    if (photos.playing) return playNear(d);
+    stopSlide();
+    stepAsset(d);
+  }
+
+  // The keys while a button is in focus; false for one of the video's own, which acts all the same.
+  function viewerButtonKey(k) {
+    if (k === KEY.ok) pressViewerButton(photos.btn);
+    else if (k === KEY.up) focusViewerButton('');
+    else if (k === KEY.down) showInfo();
+    else if (k === KEY.left || k === KEY.right) {
+      var there = readyButtons(), at = there.indexOf(photos.btn);
+      focusViewerButton(at === -1 ? firstViewerButton() : there[AurorPhotos.clamp(at + (k === KEY.left ? -1 : 1), 0, there.length - 1)]);
+    } else return false;
+    return true;
   }
 
   // -------------------------------------------- a photo zoomed into
@@ -5750,16 +6000,29 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     showInfo();
   }
 
+  function panLimits() { return AurorPhotos.panLimits(photos.ratio, AurorPhotos.ZOOMS[photos.zoom], 1920, 1080); }
+
   function panTo(x, y) {
-    var zoom = AurorPhotos.ZOOMS[photos.zoom], most = AurorPhotos.panLimits(photos.ratio, zoom, 1920, 1080), pic = $('vwPic');
+    var zoom = AurorPhotos.ZOOMS[photos.zoom], most = panLimits(), pic = $('vwPic');
     photos.panX = AurorPhotos.clamp(x, -most.x, most.x);
     photos.panY = AurorPhotos.clamp(y, -most.y, most.y);
     pic.style.webkitTransform = pic.style.transform = zoom === 1 ? '' : 'translate(' + photos.panX + 'px,' + photos.panY + 'px) scale(' + zoom + ')';
+    drawMap();
+  }
+
+  // The whole photo, small, and the part of it on screen.
+  function drawMap() {
+    if (!photos.zoom) return;
+    var ratio = photos.ratio || 16 / 9, map = $('vwMap'), box = $('vwMapBox'), high = Math.min(162, 288 / ratio);
+    var part = AurorPhotos.inView(ratio, AurorPhotos.ZOOMS[photos.zoom], photos.panX, photos.panY, 1920, 1080);
+    map.style.width = high * ratio + 'px';
+    map.style.height = high + 'px';
+    ['left', 'top', 'width', 'height'].forEach(function (side) { box.style[side] = part[side] * 100 + '%'; });
   }
 
   // The part of the photo the pointer is over, as if it were whole.
   function panToPointer() {
-    var most = AurorPhotos.panLimits(photos.ratio, AurorPhotos.ZOOMS[photos.zoom], 1920, 1080);
+    var most = panLimits();
     panTo((1 - 2 * pointerX / (window.innerWidth || 1920)) * most.x, (1 - 2 * pointerY / (window.innerHeight || 1080)) * most.y);
   }
 
@@ -5818,14 +6081,15 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   }
 
   function drawVideoBar() {
-    var v = $('vwVideo'), length = videoLength(), now = photos.seekTo !== null ? photos.seekTo : v.currentTime || 0, loaded = 0;
-    if (!photos.playing) return;
+    var v = $('vwVideo'), a = phList()[photos.at], now = photos.seekTo !== null ? photos.seekTo : v.currentTime || 0, loaded = 0;
+    if (!photos.playing || !a) return;
+    // Until the video says, as long as Immich does.
+    var length = videoLength() || a.seconds || 0;
     for (var i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= now + 1) loaded = Math.max(loaded, v.buffered.end(i));
     $('vwNow').textContent = AurorPhotos.clock(now);
     $('vwLength').textContent = length ? AurorPhotos.clock(length) : '';
     $('vwDone').style.width = (length ? Math.min(100, now / length * 100) : 0) + '%';
     $('vwLoaded').style.width = (length ? Math.min(100, loaded / length * 100) : 0) + '%';
-    $('vwState').className = v.paused ? 'paused' : '';
   }
 
   // A video that cannot play says so, and one that has ended can be played again.
@@ -5848,18 +6112,39 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     ['timeupdate', 'progress', 'loadedmetadata', 'durationchange'].forEach(function (what) { v.addEventListener(what, drawVideoBar); });
   }
 
-  function playVideo() {
+  // direct: from the grid, and so Back leads there.
+  function playVideo(direct) {
     var a = phList()[photos.at], v = $('vwVideo');
     if (!a || !a.video) return;
     stopSlide();
     hookVideo(v);
     photos.playing = true;
+    photos.direct = direct;
     v.src = '/api/home/immich/video?id=' + encodeURIComponent(a.id);
-    v.play();
+    startVideo();
     vwClass('playing', true);
     vwClass('waiting', true);
     drawVideoBar();
     showInfo();
+  }
+
+  // Stopped before it has begun, a play is refused: 'error' tells of the ones that fail.
+  function startVideo() {
+    var played = $('vwVideo').play();
+    if (played && played.then) played.then(null, function () {});
+  }
+
+  function playOrPause() {
+    if ($('vwVideo').paused) startVideo(); else $('vwVideo').pause();
+  }
+
+  // The album's video before (-1) or after (1) this one, past the photos between them.
+  function playNear(d) {
+    var to = AurorPhotos.videoNear(phList(), photos.at, d);
+    if (to === -1) return;
+    photos.at = to;
+    showAsset();
+    playVideo(photos.direct);
   }
 
   /*
@@ -5888,46 +6173,67 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   }
 
   function playingKey(k) {
-    var v = $('vwVideo');
     if (k === KEY.left) return seekVideoBy(-1);
     if (k === KEY.right) return seekVideoBy(1);
     if (k === KEY_REWIND) return seekVideoBy(-1, 30);
     if (k === KEY_FORWARD) return seekVideoBy(1, 30);
     if (k === KEY.stop) { stopVideo(); return showInfo(); }
-    if (k === KEY.up || k === KEY.down) return showInfo();
-    if (k === KEY_PLAY || (k === KEY.ok && v.paused)) return void v.play();
-    if (k === KEY_PAUSE || k === KEY.ok) v.pause();
+    if (k === KEY.up) return showInfo();
+    if (k === KEY.down) return focusViewerButton(firstViewerButton());
+    if (k === KEY_PLAY) return startVideo();
+    if (k === KEY_PAUSE) return $('vwVideo').pause();
+    if (k === KEY.ok) playOrPause();
   }
 
   // -------------------------------------------- its keys and the pointer
 
   function zoomedKey(k) {
-    // A fifth of the screen a press.
-    if (k === KEY.left) return panTo(photos.panX + 384, photos.panY);
-    if (k === KEY.right) return panTo(photos.panX - 384, photos.panY);
-    if (k === KEY.up) return panTo(photos.panX, photos.panY + 216);
-    if (k === KEY.down) return panTo(photos.panX, photos.panY - 216);
+    // Down past the photo's edge, the buttons.
+    if (k === KEY.down && photos.panY <= -panLimits().y) return focusViewerButton(firstViewerButton());
     // Closer, and from the closest whole again.
     if (k === KEY.ok) return zoomTo((photos.zoom + 1) % AurorPhotos.ZOOMS.length);
+    // A fifth of the screen a press.
+    if (k === KEY.left) panTo(photos.panX + 384, photos.panY);
+    else if (k === KEY.right) panTo(photos.panX - 384, photos.panY);
+    else if (k === KEY.up) panTo(photos.panX, photos.panY + 216);
+    else if (k === KEY.down) panTo(photos.panX, photos.panY - 216);
+    else return;
+    showInfo();
   }
 
   function viewerKey(k) {
     var a = phList()[photos.at];
     if (!a) return;
+    if (photos.btn && viewerButtonKey(k)) return;
     if (photos.playing) return playingKey(k);
     if (k === KEY.chUp || k === KEY.chDown) return zoomTo(photos.zoom + (k === KEY.chUp ? 1 : -1));
     if (photos.zoom) return zoomedKey(k);
     if (k === KEY.left) { stopSlide(); return stepAsset(-1); }
     if (k === KEY.right) { stopSlide(); return stepAsset(1); }
-    if (k === KEY.up && !a.video) return zoomTo(1);
-    if (k === KEY.up || k === KEY.down) return showInfo();
-    if (k === KEY.ok || k === KEY_PLAY || k === KEY_PAUSE) return a.video ? playVideo() : toggleSlide();
+    if (k === KEY.up) return a.video ? showInfo() : zoomTo(1);
+    if (k === KEY.down) return focusViewerButton(firstViewerButton());
+    if (k === KEY.ok || k === KEY_PLAY || k === KEY_PAUSE) return a.video && !photos.slide ? playVideo(false) : toggleSlide();
+  }
+
+  // The value of the nearest attribute of that name, from what the pointer is on outwards, or null.
+  function under(target, name) {
+    for (; target && target.getAttribute; target = target.parentNode) if (target.hasAttribute(name)) return target.getAttribute(name);
+    return null;
   }
 
   function viewerPointer(target, click) {
+    var name = under(target, 'data-b');
+    if (name) {
+      focusViewerButton(name);
+      return click ? pressViewerButton(name) : undefined;
+    }
+    photos.btn = '';
+    // Between two buttons a click does nothing.
+    if (within(target, 'vwBtns')) return showInfo();
     if (photos.zoom) {
       if (click) zoomedKey(KEY.ok);
-      return photos.zoom ? panToPointer() : undefined;
+      if (photos.zoom) panToPointer();
+      return showInfo();
     }
     if (!click) return showInfo();
     if (photos.playing && within(target, 'vwTrack')) {
@@ -5940,17 +6246,16 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
 
   function photosPointer(target, click) {
     if (photos.viewer) return viewerPointer(target, click);
-    function has(el, name) { return el.hasAttribute && el.hasAttribute(name); }
-    while (target && target !== document.body && !has(target, 'data-p') && !has(target, 'data-s')) target = target.parentNode;
-    if (!target || target === document.body || target === document) return;
-    if (has(target, 'data-s')) {
-      var s = +target.getAttribute('data-s');
-      if (s !== photos.bar) focusPhotoSort(s);
-    } else {
-      var i = +target.getAttribute('data-p');
-      if (photos.bar >= 0) focusPhotoSort(-1);
-      if (i !== phCol()) { setPhCol(i); drawGrid(); }
+    if (photos.menu >= 0) {
+      var order = under(target, 'data-s');
+      if (order !== null) focusOrder(+order);
+      if (click) { if (order !== null) photosKey(KEY.ok); else if (!within(target, 'phPanel')) closeSortPanel(); }
+      return;
     }
+    var name = under(target, 'data-h'), tile = under(target, 'data-p');
+    if (name) { if (name !== photos.btn) focusCorner(name); }
+    else if (tile === null) return;
+    else if (photos.btn || +tile !== phCol()) focusPhotoTile(+tile);
     if (click) photosKey(KEY.ok);
   }
 

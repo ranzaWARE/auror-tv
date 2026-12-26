@@ -1,6 +1,6 @@
 /* The Immich view's sums (server/assets/auror-photos.js): the orders of the
  * albums and photos, the grid's lines and headings, a zoomed photo's limits
- * and a video's seeking. Strict ES5: also runs on node 0.10. */
+ * and the part of it in view, and the videos next to one and their seeking. Strict ES5: also runs on node 0.10. */
 var assert = require('assert');
 var photos = require('../server/assets/auror-photos');
 
@@ -79,6 +79,23 @@ check('a zoomed photo moves to its edges and no further, whatever its shape', fu
   assert.deepEqual(photos.panLimits(16 / 9, 2, 1920, 1080), { x: 960, y: 540 });
   assert.deepEqual(photos.panLimits(3 / 4, 2, 1920, 1080), { x: 0, y: 540 }, 'an upright one still narrower than the screen');
   assert.deepEqual(photos.panLimits(0, 2, 1920, 1080), { x: 960, y: 540 }, 'as the screen until its shape is known');
+});
+
+check('the part of a zoomed photo in view, for the map of it', function () {
+  function part(ratio, zoom, x, y) {
+    var r = photos.inView(ratio, zoom, x, y, 1920, 1080);
+    return [r.left, r.top, r.width, r.height].map(function (n) { return Math.round(n * 1000) / 1000; }).join(' ');
+  }
+  assert.strictEqual(part(16 / 9, 1, 0, 0), '0 0 1 1');
+  assert.strictEqual(part(16 / 9, 2, 0, 0), '0.25 0.25 0.5 0.5', 'its middle');
+  assert.strictEqual(part(16 / 9, 2, 960, -540), '0 0.5 0.5 0.5', 'moved to its bottom left corner');
+  assert.strictEqual(part(3 / 4, 2, 0, 540), '0 0 1 0.5', 'an upright one, all its width');
+  assert.strictEqual(part(0, 4, 0, 0), '0.375 0.375 0.25 0.25', 'as the screen until its shape is known');
+});
+
+check('the videos before and after, past the photos between them', function () {
+  var list = [{}, { video: true }, {}, {}, { video: true }];
+  assert.deepEqual([photos.videoNear(list, 1, 1), photos.videoNear(list, 4, -1), photos.videoNear(list, 1, -1), photos.videoNear(list, 4, 1), photos.videoNear(list, 2, 1)], [4, 1, -1, -1, 4]);
 });
 
 check('a held key seeks further, and times read as a clock', function () {

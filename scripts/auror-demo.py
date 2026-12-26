@@ -19,8 +19,8 @@ ASSETS = os.path.join(ROOT, 'server', 'assets')
 HERE = os.path.join(ROOT, 'scripts', 'auror-demo')
 
 # What the view and the phone page load, beside them as on the TV.
-COPY = ['auror-home.css', 'i18n.js', 'qr.js', 'devicons.js', 'video-order.js', 'auror-photos.js', 'favicon.svg', 'fonts', 'banners', 'i18n',
-        os.path.join('screensavers', 'auror')]
+COPY = ['auror-home.css', 'i18n.js', 'qr.js', 'devicons.js', 'video-order.js', 'auror-photos.js', 'ha-card.js', 'ha-card.css', 'favicon.svg', 'fonts', 'banners', 'i18n',
+        os.path.join('inputbar-app', 'switcher.css'), os.path.join('inputbar-app', 'switcher.js'), os.path.join('screensavers', 'auror')]
 
 # Made-up shows for the Jellyfin shelf, the search and the posters.
 POSTERS = [('Orbite basse', '#3a2a6e', '#0f6f8f'), ('Casa sul lago', '#1f4d3a', '#7a9a52'),
@@ -78,7 +78,8 @@ def main():
     out = sys.argv[1] if len(sys.argv) > 1 else 'site/demo'
     if os.path.isdir(out):
         shutil.rmtree(out)
-    os.makedirs(os.path.join(out, 'assets', 'screensavers'))
+    for folder in ('screensavers', 'inputbar-app'):
+        os.makedirs(os.path.join(out, 'assets', folder))
     os.makedirs(os.path.join(out, 'demo'))
     for item in COPY:
         src, dest = os.path.join(ASSETS, item), os.path.join(out, 'assets', item)
