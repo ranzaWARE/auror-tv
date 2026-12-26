@@ -1,7 +1,8 @@
 /* Immich's albums on AUROR's Home (lib/auror-immich), against a stand-in
  * Immich: linked once with a live code and a key it takes, the albums and an
  * album's contents from the timeline or, from Immich 1, with the album, and
- * pictures and videos passed through with the key added here.
+ * pictures and videos passed through with the key added here. The key is sent
+ * only where Immich has answered, and follows no redirect to another server.
  * Strict ES5: also runs on node 0.10. */
 var assert = require('assert');
 var fs = require('fs');
@@ -14,6 +15,15 @@ var KEY = 'Zk1u7Pq0rS3tUv5wXy7zAb9cDe1fGh3iJk5lMn7oPq';
 var A1 = '11111111-1111-4111-8111-111111111111', A2 = '22222222-2222-4222-8222-222222222222';
 // A3 is not on the stand-in; A4 spans three months on Immich 1's timeline; A5 never answers.
 var A3 = '33333333-3333-4333-8333-333333333333', A4 = '44444444-4444-4444-8444-444444444444', A5 = '55555555-5555-4555-8555-555555555555';
+// F1's full size is a copy of Immich's; F2's and F3's the original, F3 on its side; F4 is too large, F5 redirected to another server.
+var F1 = 'f1111111-1111-4111-8111-111111111111', F2 = 'f2222222-2222-4222-8222-222222222222', F3 = 'f3333333-3333-4333-8333-333333333333';
+var F4 = 'f4444444-4444-4444-8444-444444444444', F5 = 'f5555555-5555-4555-8555-555555555555';
+var FULL = {};
+FULL[F1] = { exifImageWidth: 4000, exifImageHeight: 3000, orientation: null };
+FULL[F2] = { exifImageWidth: 4000, exifImageHeight: 3000, orientation: '1' };
+FULL[F3] = { exifImageWidth: 4000, exifImageHeight: 3000, orientation: '6' };
+FULL[F4] = { exifImageWidth: 12000, exifImageHeight: 9000, orientation: '1' };
+FULL[F5] = { exifImageWidth: 4000, exifImageHeight: 3000, orientation: '1' };
 var P1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', P2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', V1 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 var dir = path.join(os.tmpdir(), 'auror-immich-' + process.pid);
 fs.mkdirSync(dir);
@@ -22,6 +32,10 @@ var asked = [], old = false, noMemories = false, randomAsked = null, picturesRef
 var stand = http.createServer(function (req, res) {
   asked.push(req.method + ' ' + req.url + (req.headers.range ? ' ' + req.headers.range : ''));
   function json(code, body) { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); }
+  if (req.url === '/api/server/ping') {
+    assert.ok(!req.headers['x-api-key'], 'Immich is looked for without the key');
+    return json(200, { res: 'pong' });
+  }
   if (req.headers['x-api-key'] !== KEY) return json(401, { message: 'Invalid API key' });
   var u = req.url;
   if (u === '/api/albums') {
@@ -81,6 +95,16 @@ var stand = http.createServer(function (req, res) {
     res.writeHead(200, { 'Content-Type': 'image/jpeg' });
     return res.end(new Buffer('jpeg-bytes'));
   }
+  var full = /^\/api\/assets\/([^\/?]+)(\/original|\/thumbnail\?size=fullsize)?$/.exec(u);
+  if (full && FULL[full[1]]) {
+    if (!full[2]) return json(200, { id: full[1], exifInfo: FULL[full[1]] });
+    if (full[2] !== '/original' && full[1] !== F1) {
+      res.writeHead(302, { Location: full[1] === F5 ? 'http://127.0.0.1:' + other.address().port + '/api/assets/' + F5 + '/original' : 'original' });
+      return res.end();
+    }
+    res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+    return res.end(new Buffer(full[2] === '/original' ? 'original' : 'fullsize'));
+  }
   if (u === '/api/assets/' + V1 + '/video/playback') {
     if (req.headers.range === 'bytes=4-') {
       res.writeHead(206, { 'Content-Type': 'video/mp4', 'Content-Range': 'bytes 4-9/10', 'Content-Length': 6 });
@@ -90,6 +114,22 @@ var stand = http.createServer(function (req, res) {
     return res.end(new Buffer('mp4-video!'));
   }
   json(404, { message: 'Not found' });
+});
+
+/*
+ * Another server on the same machine: not Immich, but for the paths under
+ * /old, an earlier release's, and it passes /moved on to the stand-in and
+ * /away to another host. It must never see the key.
+ */
+var otherAsked = [];
+var other = http.createServer(function (req, res) {
+  otherAsked.push(req.url);
+  assert.ok(!req.headers['x-api-key'], 'the key went to another server: ' + req.url);
+  if (req.url === '/moved/api/server/ping') res.writeHead(301, { Location: server + '/api/server/ping' });
+  else if (req.url === '/away/api/server/ping') res.writeHead(302, { Location: 'http://login.example.org/?to=immich' });
+  else if (req.url === '/loop/api/server/ping') res.writeHead(302, { Location: '/loop/api/server/ping' });
+  else res.writeHead(404);
+  res.end();
 });
 
 // What lib/routes hands thumb and video: a response written to here.
@@ -153,9 +193,10 @@ step('an album from the timeline, newest first, videos and places marked', funct
     assert.strictEqual(r.name, 'Lago');
     assert.deepEqual(r.assets, [
       { id: V1, video: true, date: '2026-07-26', place: 'Italia' },
-      { id: P2, video: false, date: '2026-07-20', place: 'Malcesine' },
-      { id: P1, video: false, date: '2026-07-12', place: 'Garda' }
+      { id: P2, video: false, date: '2026-07-20', place: 'Malcesine', country: 'Italia' },
+      { id: P1, video: false, date: '2026-07-12', place: 'Garda', country: 'Italia' }
     ]);
+    assert.strictEqual(r.order, 'desc');
     var before = asked.length;
     immich.album(A1, function () {
       assert.strictEqual(asked.length, before, 'asked again, it is answered from what was kept');
@@ -189,6 +230,38 @@ step('pictures pass through with the key added; only Immich\'s ids', function (d
       done();
     }));
   }));
+});
+
+function picture(query, cb) { immich.thumb(query, fakeRes(function (code, headers, body) { cb(code, body); })); }
+
+step('a photo at its full size: Immich\'s copy, else the original it redirects to on the same server', function (done) {
+  picture({ id: F1, size: 'fullsize', upright: '1' }, function (code, body) {
+    assert.strictEqual(code + ' ' + body, '200 fullsize');
+    picture({ id: F2, size: 'fullsize', upright: '1' }, function (code2, body2) {
+      assert.strictEqual(code2 + ' ' + body2, '200 original');
+      picture({ id: F3, size: 'fullsize' }, function (code3, body3) {
+        assert.strictEqual(code3 + ' ' + body3, '200 original', 'a browser that turns it is given it');
+        picture({ id: F3, size: 'fullsize', upright: '1' }, function (code4) {
+          assert.strictEqual(code4, 404, 'one that would show it lying on its side is not');
+          done();
+        });
+      });
+    });
+  });
+});
+
+step('too large a photo is not sent, nor the key to another server a redirect names', function (done) {
+  var before = asked.length;
+  picture({ id: F4, size: 'fullsize' }, function (code) {
+    assert.strictEqual(code, 404);
+    assert.deepEqual(asked.slice(before), ['GET /api/assets/' + F4], 'refused by its size alone');
+    otherAsked = [];
+    picture({ id: F5, size: 'fullsize' }, function (code2) {
+      assert.strictEqual(code2, 404);
+      assert.deepEqual(otherAsked, [], 'another port is another server');
+      done();
+    });
+  });
 });
 
 step('a video passes the player\'s range on', function (done) {
@@ -270,6 +343,66 @@ step('a key that shows no picture is not linked, and Node\'s errors are said in 
   });
 });
 
+function linkWith(address, port, cb) {
+  var code = /c=([0-9a-f]+)/.exec(immich.pair('http://tv:8080').url)[1];
+  immich.link({ c: code, server: address, port: port, key: KEY }, function (r) {
+    cb(r, r.ok ? JSON.parse(fs.readFileSync(path.join(dir, 'immich.json'), 'utf8')).server : null);
+  });
+}
+
+step('on any port: in its own field, which wins, in the address, or in a page of Immich pasted', function (done) {
+  var port = String(stand.address().port);
+  var ways = [['127.0.0.1', port], [' http://127.0.0.1/ ', port], ['127.0.0.1:1', port], ['127.0.0.1:' + port, ''],
+    ['http://127.0.0.1:' + port + '/photos?at=1', undefined], ['127.0.0.1:' + port + '/albums/' + A1, '']];
+  (function next(i) {
+    if (i === ways.length) return done();
+    linkWith(ways[i][0], ways[i][1], function (r, kept) {
+      assert.ok(r.ok, ways[i] + ': ' + r.error);
+      assert.strictEqual(kept, server, String(ways[i]));
+      next(i + 1);
+    });
+  })(0);
+});
+
+step('the addresses tried: http and https, Immich\'s own port and the usual two where none is given', function (done) {
+  assert.deepEqual(immich.addresses('nas.local', ''), ['http://nas.local:2283', 'https://nas.local', 'http://nas.local']);
+  assert.deepEqual(immich.addresses('nas.local:8443', ''), ['http://nas.local:8443', 'https://nas.local:8443']);
+  assert.deepEqual(immich.addresses('nas.local', '443'), ['https://nas.local:443', 'http://nas.local:443']);
+  assert.deepEqual(immich.addresses('http://nas.local', ''), ['http://nas.local', 'http://nas.local:2283']);
+  assert.deepEqual(immich.addresses('https://foto.example.org/auth/login', ''), ['https://foto.example.org'], 'never http where https is said');
+  assert.deepEqual(immich.addresses('HTTPS://foto.example.org:9443/immich/api/', ''), ['https://foto.example.org:9443/immich']);
+  assert.deepEqual(immich.addresses('[fd00::20]', '3001'), ['http://[fd00::20]:3001', 'https://[fd00::20]:3001']);
+  ['', '   ', 'http://', 'ftp://nas.local', 'nas local', 'user@nas.local', 'nas.local:abc'].forEach(function (bad) {
+    assert.strictEqual(immich.addresses(bad, ''), null, JSON.stringify(bad));
+  });
+  ['0', '65536', '99999', '-1', '80a'].forEach(function (bad) { assert.deepEqual(immich.addresses('nas.local', bad), { badPort: true }, bad); });
+  assert.deepEqual(immich.addresses('nas.local:99999', ''), { badPort: true });
+  linkWith('127.0.0.1', '99999', function (r) {
+    assert.ok(/1 to 65535/.test(r.error), r.error);
+    done();
+  });
+});
+
+step('what is not Immich never sees the key: a redirect is followed on the same host only', function (done) {
+  var at = 'http://127.0.0.1:' + other.address().port;
+  linkWith(at + '/moved', '', function (r, kept) {
+    assert.ok(r.ok, r.error);
+    assert.strictEqual(kept, server, 'linked where the redirect led, on another port');
+    linkWith(at + '/away', '', function (r2) {
+      assert.ok(/leads to login\.example\.org/.test(r2.error), r2.error);
+      otherAsked = [];
+      linkWith(at, '', function (r3) {
+        assert.ok(/no Immich answers there/.test(r3.error), r3.error);
+        assert.deepEqual(otherAsked, ['/api/server/ping', '/api/server-info/ping'], 'an earlier release asked for too');
+        linkWith(at + '/loop', '', function (r4) {
+          assert.ok(/no Immich answers there/.test(r4.error), r4.error);
+          done();
+        });
+      });
+    });
+  });
+});
+
 step('Immich 1\'s timeline by month, a few at a time: a month that fails is left out, not the album', function (done) {
   immich.album(A4, function (r) {
     assert.ok(r.ok, r.error);
@@ -330,12 +463,14 @@ step('unlinking removes the key', function (done) {
   });
 });
 
-stand.listen(0, '127.0.0.1', function () {
+stand.listen(0, '127.0.0.1', function () { other.listen(0, '127.0.0.1', run); });
+function run() {
   server = 'http://127.0.0.1:' + stand.address().port;
   immich.init(dir);
   (function next(i) {
     if (i >= steps.length) {
       stand.close();
+      other.close();
       console.log('ALL test-auror-immich.js assertions passed!');
       return;
     }
@@ -344,4 +479,4 @@ stand.listen(0, '127.0.0.1', function () {
       next(i + 1);
     });
   })(0);
-});
+}

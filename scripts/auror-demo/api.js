@@ -96,7 +96,8 @@
     var out = [], n = a.id === 'a3' ? 64 : 18 + a.name.length;
     for (var i = 0; i < n; i++) {
       var d = new Date(Date.parse(a.to) - i * 86400000 * (a.id === 'a3' ? 13 : 0.6));
-      out.push({ id: i ? PICS[(i + a.name.length) % PICS.length] : a.cover, video: false, date: d.toISOString().slice(0, 10), place: a.places[i % a.places.length] });
+      var place = a.places[i % a.places.length];
+      out.push({ id: i ? PICS[(i + a.name.length) % PICS.length] : a.cover, video: false, date: d.toISOString().slice(0, 10), place: place, country: place ? 'Italia' : undefined });
     }
     return out;
   }
@@ -230,7 +231,7 @@
         ALBUMS.forEach(function (a) { if (a.id === wanted) hit = a; });
         if (!hit) return { ok: false, error: 'that album is not on Immich', status: 400 };
         var assets = albumAssets(hit);
-        return { ok: true, id: hit.id, name: hit.name, count: assets.length, assets: assets, delay: 300 };
+        return { ok: true, id: hit.id, name: hit.name, order: 'desc', count: assets.length, assets: assets, delay: 300 };
       case '/api/home/immich/memories':
         return { ok: true, day: new Date().toISOString().slice(0, 10), memories: [
           { year: new Date().getFullYear() - 1, count: 14, cover: 'photo1', place: 'Malcesine' },

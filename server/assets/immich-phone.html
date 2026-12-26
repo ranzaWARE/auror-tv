@@ -50,13 +50,17 @@ ol li{margin:3px 0}
   <p class="sub" data-t="immichphone.sub">The Immich tile in the Apps row shows the albums, their photos and videos. The key stays on the TV only.</p>
 
   <label for="server" data-t="immichphone.server">Server address</label>
-  <input id="server" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.168.1.20:2283" translate="no">
+  <input id="server" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.168.1.20" translate="no">
+
+  <label for="port" data-t="immichphone.port">Port</label>
+  <input id="port" type="text" inputmode="numeric" maxlength="5" autocomplete="off" placeholder="2283" translate="no">
+  <p class="note" data-t="immichphone.portNote">The address and port Immich opens with in a browser, with https:// in front if it has it. With no port, the usual ones are tried.</p>
 
   <label for="key" data-t="immichphone.key">API key</label>
   <input id="key" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" translate="no">
   <ol>
     <li data-t="immichphone.step1">In Immich: Account settings, API keys, New API key.</li>
-    <li data-t="immichphone.step2">Give it album.read, asset.read and asset.view, and memory.read for the memories on the Top Shelf; or every permission.</li>
+    <li data-t="immichphone.step2">Give it album.read, asset.read and asset.view, memory.read for the memories on the Top Shelf, and asset.download to zoom into photos at full detail; or every permission.</li>
     <li data-t="immichphone.step3">Copy the key here: Immich shows it only once.</li>
   </ol>
 
@@ -102,13 +106,19 @@ ol li{margin:3px 0}
 
   post({ check: true }, expired);
 
+  // A port in the address goes in its own field too, where it can be seen and changed.
+  $('server').addEventListener('change', function () {
+    var m = /^\s*(?:https?:\/\/)?(?:\[[^\]]*\]|[^\/:\s]+):(\d{1,5})(?:\/|\s*$)/i.exec($('server').value);
+    if (m) $('port').value = m[1];
+  });
+
   btn.addEventListener('click', function () {
     var server = $('server').value.trim(), key = $('key').value.trim();
     if (!server) { $('server').focus(); return say(t('immichphone.needServer', 'Enter the server address.'), true); }
     if (!key) { $('key').focus(); return say(t('immichphone.needKey', 'Enter the API key.'), true); }
     btn.disabled = true;
     say(t('immichphone.trying', 'Trying the server…'));
-    post({ server: server, key: key }, function (r) {
+    post({ server: server, port: $('port').value.trim(), key: key }, function (r) {
       btn.disabled = false;
       if (!r) return say(t('immichphone.unreachable', 'Could not reach the TV. Check the phone is on the same network.'), true);
       if (expired(r)) return;

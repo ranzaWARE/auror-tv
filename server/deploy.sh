@@ -92,7 +92,7 @@ assets/fonts/Outfit.ttf assets/fonts/Onest.ttf assets/fonts/Manrope.ttf \
 assets/fonts/Outfit-Light.ttf assets/fonts/Outfit-Regular.ttf \
 assets/fonts/Manrope-Regular.ttf assets/fonts/Manrope-SemiBold.ttf \
 assets/fonts/OFL-Outfit.txt assets/fonts/OFL-Onest.txt assets/fonts/OFL-Manrope.txt \
-assets/auror-home.css assets/fonts/SpaceGrotesk.ttf assets/fonts/SpaceMono-Regular.ttf \
+assets/auror-home.css assets/auror-photos.js assets/fonts/SpaceGrotesk.ttf assets/fonts/SpaceMono-Regular.ttf \
 assets/fonts/OFL-SpaceGrotesk.txt assets/fonts/OFL-SpaceMono.txt \
 assets/jellyfin-phone.html assets/search-phone.html assets/gallery-phone.html assets/immich-phone.html assets/ha-phone.html \
 assets/banners/LICENSE-simple-icons.txt assets/banners/LICENSE-streamline.txt assets/banners/apple-music.svg assets/banners/apple-tv.svg \

@@ -245,7 +245,7 @@ else:
     assets = root / 'server' / 'assets'
     targets += [assets / 'i18n.js', assets / 'qr.js', assets / 'dashboard.html', assets / 'setup.html',
                 assets / 'setup-phone.html', assets / 'home.html', assets / 'home-iptv.js', assets / 'home-iptv-ui.js', assets / 'home-iptv.css', assets / 'iptv-names.js', assets / 'iptv-finder.js', assets / 'iptv-finder.css', assets / 'dashboard-iptv.js', assets / 'home-app' / 'index.html', assets / 'home-input-app' / 'index.html',
-                assets / 'home-kit.js', assets / 'home-web.html', assets / 'home-minimal.html',
+                assets / 'home-kit.js', assets / 'auror-photos.js', assets / 'home-web.html', assets / 'home-minimal.html',
                 assets / 'devicons.js', assets / 'inputbar-app' / 'index.html', assets / 'inputbar-app' / 'switcher.js', assets / 'homebar-app' / 'index.html', assets / 'ask-app' / 'index.html', assets / 'ask.html',
                 assets / 'hacamera-app' / 'index.html', assets / 'hacamera.html', assets / 'hacamera-live.js', assets / 'hacamera-webrtc.js',
                 assets / 'habar-app' / 'index.html', assets / 'habar.html', assets / 'settingsbar-app' / 'index.html', assets / 'settingsbar.html', assets / 'ha-card.js', assets / 'ha-card.css', assets / 'iptv-app' / 'index.html',

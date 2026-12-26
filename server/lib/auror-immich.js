@@ -3,10 +3,11 @@
  * tile in the Apps row opens them, an album's photos and videos as a grid,
  * and each one full screen.
  *
- * Linked from a phone as Jellyfin is: the server's address and an API key of
- * the owner's, which needs album.read, asset.read and asset.view, kept in
- * immich.json readable by root only. The view never has the key: pictures
- * and videos come through here, which adds it.
+ * Linked from a phone as Jellyfin is: the server's address and port, and an
+ * API key of the owner's, which needs album.read, asset.read and asset.view,
+ * kept in immich.json readable by root only. The view never has the key:
+ * pictures and videos come through here, which adds it. With asset.download
+ * too, a photo zoomed into is shown from the original.
  *
  * Also on Home: the Top Shelf's memories of this day in years past, from
  * Immich's own, which the key needs memory.read for; without it the tile
@@ -27,11 +28,15 @@ var http = require('http');
 var https = require('https');
 var crypto = require('crypto');
 var parseUrl = require('url').parse;
+var resolveUrl = require('url').resolve;
 var util = require('./util');
 var msg = require('./say').msg;
 
 var CONFIG_FILE = 'immich.json';
 var REQUEST_MS = 8000;
+var PROBE_MS = 5000;
+// Immich's own port, tried with http and https's when none is given.
+var IMMICH_PORT = '2283';
 var MAX_JSON = 16 * 1024 * 1024;
 var ALBUMS_TTL_MS = 60000;
 var ALBUM_TTL_MS = 5 * 60000;
@@ -39,7 +44,9 @@ var ALBUMS_KEPT = 20;
 var MAX_ASSETS = 20000;
 var CODE_TTL_MS = 10 * 60000;
 var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-var SIZES = ['thumbnail', 'preview'];
+var SIZES = ['thumbnail', 'preview', 'fullsize'];
+// The TV's browser holds a photo at 4 bytes a pixel: 100 MB at this size.
+var MAX_FULL_PIXELS = 25e6;
 var MEMORIES_TTL_MS = 30 * 60000;
 var SAVER_TTL_MS = 60 * 60000;
 var SAVER_PHOTOS = 200;
@@ -57,6 +64,15 @@ var saverCache = null;
 var requestTimeout = REQUEST_MS;
 // The screen saver's album, once Immich has said it is not there: the library shows meanwhile.
 var missingAlbum = null;
+/*
+ * webOS 4's Node 0.12 predates Let's Encrypt's root: a request that fails the
+ * certificate check is tried once more with these, as lib/home-search-jellyfin
+ * does, and the hosts that needed them have them from the start after that.
+ */
+var CA_FILE = path.join(__dirname, 'ca-roots.pem');
+var CERT_RE = /CERT|SELF_SIGNED|UNABLE_TO_(?:VERIFY|GET)|ALTNAME|certificate/i;
+var bundledCa = null;
+var needsBundledCa = {};
 
 // requestMs: for tests, the wait for Immich's first answer.
 function init(dir, now, requestMs) {
@@ -87,38 +103,81 @@ function config() {
   return cfg.server ? cfg : null;
 }
 
-// As typed: http:// assumed, no trailing slash or /api, which the requests add.
-function normaliseServer(s) {
-  s = String(s || '').trim().replace(/\/+$/, '').replace(/\/api$/i, '');
-  if (!s) return null;
-  if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
-  var u = parseUrl(s);
-  if (!u.hostname || (u.protocol !== 'http:' && u.protocol !== 'https:')) return null;
-  return s;
+/*
+ * The addresses to try for what was typed or pasted, in order, the port in it
+ * or apart. One where both http(s) and the port are said. Without http(s),
+ * both; without a port, Immich's own and the usual ones. A page of Immich's
+ * web app, a trailing slash or /api, which the requests add, are taken off.
+ * null for what is no address, { badPort: true } for a port that is none.
+ */
+function addresses(typed, port) {
+  var s = String(typed || '').trim().replace(/[?#].*$/, '').replace(/\/+$/, '')
+    .replace(/\/(api|photos|albums|explore|map|sharing|auth|user-settings)(\/.*)?$/i, '').replace(/\/+$/, '');
+  var m = /^(?:(https?):\/\/)?(\[[0-9a-f:.]+\]|[^\s\/:@\[\]]+)(?::(\d+))?(\/\S*)?$/i.exec(s);
+  if (!m) return null;
+  var scheme = (m[1] || '').toLowerCase(), base = m[2] + '%' + (m[4] || '');
+  port = String(port || '').trim() || m[3] || '';
+  if (port && !(/^\d{1,5}$/.test(port) && +port >= 1 && +port <= 65535)) return { badPort: true };
+  function at(how, p) { return how + '://' + base.replace('%', p ? ':' + p : ''); }
+  if (scheme === 'https' || (scheme && port)) return [at(scheme, port)];
+  if (scheme) return [at('http', ''), at('http', IMMICH_PORT)];
+  if (port) return port === '443' ? [at('https', port), at('http', port)] : [at('http', port), at('https', port)];
+  return [at('http', IMMICH_PORT), at('https', ''), at('http', '')];
+}
+
+// location, as a redirect from an address, when it stays on the same server: the key goes nowhere else.
+function sameServer(from, location) {
+  var a = parseUrl(from), b = parseUrl(resolveUrl(from, String(location || '')));
+  function port(u) { return u.port || (u.protocol === 'https:' ? '443' : '80'); }
+  return a.protocol === b.protocol && a.hostname === b.hostname && port(a) === port(b) ? b.href : null;
+}
+
+function certRefused(err) { return CERT_RE.test(String((err && err.code) || '') + ' ' + String((err && err.message) || '')); }
+
+function bundledRoots() {
+  if (bundledCa === null) {
+    try { bundledCa = fs.readFileSync(CA_FILE, 'utf8'); } catch (e) { bundledCa = ''; }
+  }
+  return bundledCa;
 }
 
 /*
- * A GET to Immich's API, or with headers.body a POST of it as JSON.
- * cb(err, status, body): body is the parsed JSON, or with raw the response
- * itself, still to be read. Other headers go along (Range).
+ * A GET of an address, or with opts.body a POST of it as JSON, with the key
+ * unless it is null. cb(err, status, body, headers): body is the parsed JSON,
+ * or with opts.raw the response itself, still to be read. opts.headers go
+ * along (Range); opts.ms is the wait for the first answer.
  */
-function request(server, key, pathAndQuery, raw, headers, cb) {
-  var u = parseUrl(server + '/api' + pathAndQuery);
-  var lib = u.protocol === 'https:' ? https : http;
-  var h = { 'x-api-key': key, 'Accept': raw ? '*/*' : 'application/json' };
+function send(address, key, opts, cb) {
+  var u = parseUrl(address), secure = u.protocol === 'https:';
+  if (!secure || needsBundledCa[u.host]) return sendOnce(u, key, opts, needsBundledCa[u.host], cb);
+  sendOnce(u, key, opts, false, function (err, status, body, headers) {
+    if (!err || !certRefused(err) || !bundledRoots()) return cb(err, status, body, headers);
+    sendOnce(u, key, opts, true, function (err2, st, b, h) {
+      if (!err2) needsBundledCa[u.host] = true;
+      cb(err2, st, b, h);
+    });
+  });
+}
+
+function sendOnce(u, key, opts, withCa, cb) {
+  var secure = u.protocol === 'https:';
+  var h = { 'Accept': opts.raw ? '*/*' : 'application/json' };
   var payload = null;
-  for (var k in headers || {}) if (headers[k] && k !== 'body') h[k] = headers[k];
-  if (headers && headers.body) {
-    payload = new Buffer(JSON.stringify(headers.body));
+  if (key) h['x-api-key'] = key;
+  for (var k in opts.headers || {}) if (opts.headers[k]) h[k] = opts.headers[k];
+  if (opts.body) {
+    payload = new Buffer(JSON.stringify(opts.body));
     h['Content-Type'] = 'application/json';
     h['Content-Length'] = payload.length;
   }
+  /** @type {any} */
+  var how = { hostname: u.hostname, port: u.port || (secure ? 443 : 80), path: u.path, method: payload ? 'POST' : 'GET', headers: h };
+  if (secure && util.tlsCurves) how.ecdhCurve = util.tlsCurves;
+  if (secure && withCa) how.ca = [bundledRoots()];
   var done = false;
-  function finish(err, status, body) { if (!done) { done = true; cb(err, status, body); } }
-  var req = lib.request({
-    hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80), path: u.path, method: payload ? 'POST' : 'GET', headers: h
-  }, function (res) {
-    if (raw) return finish(null, res.statusCode, res);
+  function finish(err, status, body, headers) { if (!done) { done = true; cb(err, status, body, headers); } }
+  var req = (secure ? https : http).request(how, function (res) {
+    if (opts.raw) return finish(null, res.statusCode, res, res.headers);
     var chunks = [], size = 0;
     res.on('data', function (d) {
       size += d.length;
@@ -128,14 +187,17 @@ function request(server, key, pathAndQuery, raw, headers, cb) {
     res.on('end', function () {
       var body = null;
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (e) {}
-      finish(null, res.statusCode, body);
+      finish(null, res.statusCode, body, res.headers);
     });
   });
   // A video's reply is read for as long as it plays: only the wait for its start is timed.
-  req.setTimeout(requestTimeout, function () { if (!done) { req.abort(); finish(new Error('timed out')); } });
+  req.setTimeout(opts.ms || requestTimeout, function () { if (!done) { req.abort(); finish(new Error('timed out')); } });
   req.on('error', function (e) { finish(e); });
   req.end(payload || undefined);
 }
+
+// send, for a path of Immich's API.
+function request(server, key, pathAndQuery, opts, cb) { send(server + '/api' + pathAndQuery, key, opts || {}, cb); }
 
 /*
  * Node's error as a sentence for the settings and the phone, not
@@ -148,7 +210,7 @@ function unreachable(err) {
   if (/^(EHOSTUNREACH|ENETUNREACH|EHOSTDOWN)$/.test(code)) return msg('srv.immich.noRoute', 'The TV cannot reach that address: is it on the same network?');
   if (/^(ENOTFOUND|EAI_AGAIN)$/.test(code)) return msg('srv.immich.noName', 'That name is not known on the network: try the server\'s IP address');
   if (code === 'ETIMEDOUT' || code === 'ECONNRESET' || text === 'timed out') return msg('srv.immich.slow', 'Immich did not answer in time');
-  if (/CERT|SELF_SIGNED|UNABLE_TO_VERIFY|ALTNAME/.test(code) || /certificate/i.test(text)) {
+  if (certRefused(err)) {
     return msg('srv.immich.cert', 'The TV does not trust Immich\'s certificate: use its http:// address on the home network');
   }
   return msg('srv.immich.noAnswer', 'Immich did not answer');
@@ -157,7 +219,7 @@ function unreachable(err) {
 function api(pathAndQuery, cb, post) {
   var c = config();
   if (!c) return cb(msg('srv.immich.none', 'Immich is not linked'));
-  request(c.server, c.key, pathAndQuery, false, post ? { body: post } : null, function (err, status, body) {
+  request(c.server, c.key, pathAndQuery, post ? { body: post } : null, function (err, status, body) {
     if (err) return cb(unreachable(err));
     if (status === 401 || status === 403) return cb(msg('srv.immich.refused', 'Immich refused the API key: it needs album.read, asset.read and asset.view, and memory.read for the memories'), status);
     if (status !== 200) return cb(msg('srv.immich.status', 'Immich answered {status}', { status: status }), status);
@@ -189,13 +251,16 @@ function albums(cb) {
   });
 }
 
-function asset(id, video, date, place) {
-  return { id: id, video: !!video, date: day(date), place: place || null };
+// place: the city, or the country where that is all Immich knows. country is there beside a city only.
+function asset(id, video, date, city, country) {
+  var a = { id: id, video: !!video, date: day(date), place: city || country || null };
+  if (city && country) a.country = country;
+  return a;
 }
 
 /*
- * One album: its name and what is in it, in the album's own order (newest
- * first unless set otherwise), each { id, video, date, place }.
+ * One album: its name and what is in it, in the album's own order (order:
+ * 'desc', newest first, unless set otherwise), each { id, video, date, place }.
  */
 function album(id, cb) {
   if (typeof id !== 'string' || !UUID.test(id)) return cb({ ok: false, error: msg('srv.immich.noAlbum', 'that album is not on Immich') });
@@ -207,7 +272,7 @@ function album(id, cb) {
     if (error) return cb({ ok: false, error: error });
     var order = info && info.order === 'asc' ? 'asc' : 'desc';
     function answer(assets) {
-      var value = { ok: true, id: id, name: String((info && info.albumName) || ''), count: assets.length, assets: assets.slice(0, MAX_ASSETS) };
+      var value = { ok: true, id: id, name: String((info && info.albumName) || ''), order: order, count: assets.length, assets: assets.slice(0, MAX_ASSETS) };
       var ids = Object.keys(albumCache);
       if (ids.length >= ALBUMS_KEPT) delete albumCache[ids[0]];
       albumCache[id] = { at: nowMs(), value: value };
@@ -216,7 +281,7 @@ function album(id, cb) {
     if (info && isList(info.assets)) {
       var listed = info.assets.filter(function (a) { return a && UUID.test(String(a.id)); }).map(function (a) {
         var ex = a.exifInfo || {};
-        return asset(a.id, a.type === 'VIDEO', a.localDateTime || a.fileCreatedAt, ex.city || ex.country);
+        return asset(a.id, a.type === 'VIDEO', a.localDateTime || a.fileCreatedAt, ex.city, ex.country);
       });
       listed.sort(function (x, y) { return (x.date || '') < (y.date || '') ? (order === 'asc' ? -1 : 1) : (x.date || '') > (y.date || '') ? (order === 'asc' ? 1 : -1) : 0; });
       return answer(listed);
@@ -252,14 +317,16 @@ function timeline(id, order, cb) {
       var list = [];
       if (isList(b)) {
         b.forEach(function (a) {
-          if (a && UUID.test(String(a.id))) list.push(asset(a.id, a.type === 'VIDEO', a.localDateTime || a.fileCreatedAt, a.exifInfo && (a.exifInfo.city || a.exifInfo.country)));
+          if (!a || !UUID.test(String(a.id))) return;
+          var ex = a.exifInfo || {};
+          list.push(asset(a.id, a.type === 'VIDEO', a.localDateTime || a.fileCreatedAt, ex.city, ex.country));
         });
       } else if (b && isList(b.id)) {
         // Columns: id[i], isImage[i] and the rest for the same asset.
         b.id.forEach(function (aid, j) {
           if (!UUID.test(String(aid))) return;
-          var place = (b.city && b.city[j]) || (b.country && b.country[j]) || null;
-          list.push(asset(aid, b.isImage && b.isImage[j] === false, (b.localDateTime && b.localDateTime[j]) || (b.fileCreatedAt && b.fileCreatedAt[j]), place));
+          list.push(asset(aid, b.isImage && b.isImage[j] === false, (b.localDateTime && b.localDateTime[j]) || (b.fileCreatedAt && b.fileCreatedAt[j]),
+            b.city && b.city[j], b.country && b.country[j]));
         });
       }
       got[i] = list;
@@ -399,20 +466,55 @@ function refuse(res, code) {
   res.end('{"ok":false}');
 }
 
-// A picture to res: thumbnail for the grids, preview (1440 px) full screen.
+// Immich's reply to res, dropped when the view stops reading, as a video left halfway.
+function passOn(res, status, headers, upstream) {
+  res.writeHead(status, headers);
+  upstream.pipe(res);
+  res.on('close', function () { upstream.destroy(); });
+}
+
+function sendPicture(res, err, status, upstream) {
+  if (err || status !== 200) {
+    if (upstream) upstream.resume();
+    return refuse(res, 502);
+  }
+  passOn(res, 200, {
+    'Content-Type': /^image\//.test(upstream.headers['content-type'] || '') ? upstream.headers['content-type'] : 'image/jpeg',
+    'Cache-Control': 'private, max-age=86400'
+  }, upstream);
+}
+
+// A picture to res: thumbnail for the grids, preview (1440 px) full screen, fullsize zoomed into.
 function thumb(query, res) {
   var c = config(), id = String(query.id || ''), size = String(query.size || 'thumbnail');
   if (!c || !UUID.test(id) || SIZES.indexOf(size) === -1) return refuse(res, 404);
-  request(c.server, c.key, '/assets/' + id + '/thumbnail?size=' + size, true, null, function (err, status, upstream) {
-    if (err || status !== 200) {
-      if (upstream) upstream.resume();
-      return refuse(res, 502);
-    }
-    res.writeHead(200, {
-      'Content-Type': /^image\//.test(upstream.headers['content-type'] || '') ? upstream.headers['content-type'] : 'image/jpeg',
-      'Cache-Control': 'private, max-age=86400'
+  if (size === 'fullsize') return fullPicture(c, id, query.upright === '1', res);
+  request(c.server, c.key, '/assets/' + id + '/thumbnail?size=' + size, { raw: true }, function (err, status, upstream) {
+    sendPicture(res, err, status, upstream);
+  });
+}
+
+/*
+ * A photo at its full size: the copy Immich made of it, or else the original,
+ * which Immich redirects to and the key needs asset.download for. Refused,
+ * and the view keeps the preview it has, for a photo over MAX_FULL_PIXELS,
+ * where Immich has only the preview, and with upright, for an original its
+ * EXIF turns: browsers before Chromium 81 show it lying on its side.
+ */
+function fullPicture(c, id, upright, res) {
+  request(c.server, c.key, '/assets/' + id, null, function (err, status, info) {
+    var ex = (!err && status === 200 && info && info.exifInfo) || {};
+    var pixels = (+ex.exifImageWidth || 0) * (+ex.exifImageHeight || 0);
+    if (!pixels || pixels > MAX_FULL_PIXELS) return refuse(res, 404);
+    var address = c.server + '/api/assets/' + id + '/thumbnail?size=fullsize';
+    send(address, c.key, { raw: true }, function (err2, st, upstream) {
+      if (err2 || st < 300 || st > 399) return sendPicture(res, err2, st, upstream);
+      upstream.resume();
+      var to = sameServer(address, upstream.headers.location);
+      var turned = /^[2-8]$/.test(String(ex.orientation || ''));
+      if (!to || !/\/original$/.test(parseUrl(to).pathname) || (upright && turned)) return refuse(res, 404);
+      send(to, c.key, { raw: true }, function (err3, st3, original) { sendPicture(res, err3, st3, original); });
     });
-    upstream.pipe(res);
   });
 }
 
@@ -420,8 +522,8 @@ function thumb(query, res) {
 function video(query, req, res) {
   var c = config(), id = String(query.id || '');
   if (!c || !UUID.test(id)) return refuse(res, 404);
-  var range = req.headers && req.headers.range;
-  request(c.server, c.key, '/assets/' + id + '/video/playback', true, { Range: /^bytes=[0-9,\s-]+$/.test(String(range || '')) ? range : null },
+  var range = String((req.headers && req.headers.range) || '');
+  request(c.server, c.key, '/assets/' + id + '/video/playback', { raw: true, headers: { Range: /^bytes=[0-9,\s-]+$/.test(range) ? range : null } },
     function (err, status, upstream) {
       if (err || (status !== 200 && status !== 206)) {
         if (upstream) upstream.resume();
@@ -432,9 +534,7 @@ function video(query, req, res) {
       ['content-length', 'content-range'].forEach(function (k) {
         if (upstream.headers[k]) h[k.replace(/(^|-)(\w)/g, function (m, d, ch) { return d + ch.toUpperCase(); })] = upstream.headers[k];
       });
-      res.writeHead(status, h);
-      upstream.pipe(res);
-      res.on('close', function () { upstream.destroy(); });
+      passOn(res, status, h, upstream);
     });
 }
 
@@ -469,51 +569,124 @@ function codeValid(code) {
 }
 
 /*
- * From the phone: { c, server, key }, or { c, check: true } as its page
+ * Where Immich answers, asked without the key: cb(address), or cb(null, why)
+ * with why.err, why.elsewhere (a redirect to another host) or why.answered
+ * (something there that is not Immich). A redirect is followed on the same
+ * host, as from http to https and never back; the key goes to the address
+ * found.
+ */
+var PING = /\/api\/server(-info)?\/ping$/;
+function probe(address, cb) {
+  var host = parseUrl(address).hostname, hops = 0;
+  ask(address + '/api/server/ping');
+  function ask(url) {
+    send(url, null, { ms: Math.min(PROBE_MS, requestTimeout) }, function (err, status, body, headers) {
+      if (err) return cb(null, { err: err });
+      if (status === 200 && body && body.res === 'pong') return cb(url.replace(PING, ''));
+      if (status >= 300 && status < 400 && headers.location) {
+        var to = parseUrl(resolveUrl(url, String(headers.location)));
+        if (to.hostname && to.hostname !== host) return cb(null, { elsewhere: to.hostname });
+        var safe = to.protocol === 'https:' || (to.protocol === 'http:' && !/^https:/i.test(url));
+        if (safe && PING.test(to.pathname || '') && ++hops <= 3) return ask(to.protocol + '//' + to.host + to.pathname);
+      }
+      // Earlier releases of Immich 1 answer at server-info.
+      if (status === 404 && !/server-info/.test(url)) return ask(url.replace(PING, '/api/server-info/ping'));
+      cb(null, { answered: true });
+    });
+  }
+}
+
+// The first of the addresses where Immich answers, all asked at once: cb(address), or cb(null, error).
+function findServer(tries, cb) {
+  var results = [], over = false;
+  tries.forEach(function (address, i) {
+    probe(address, function (at, why) {
+      results[i] = { at: at, why: why };
+      decide();
+    });
+  });
+  function decide() {
+    for (var i = 0; i < tries.length; i++) {
+      if (over || !results[i]) return;
+      if (results[i].at) { over = true; return cb(results[i].at); }
+    }
+    over = true;
+    cb(null, notFound(results.map(function (r) { return r.why; })));
+  }
+}
+
+// Why no address was Immich, the one that says most: http on an https port also just fails.
+function notFound(whys) {
+  function first(test) { return whys.filter(test)[0]; }
+  var cert = first(function (w) { return w.err && certRefused(w.err); });
+  if (cert) return unreachable(cert.err);
+  var away = first(function (w) { return w.elsewhere; });
+  if (away) return msg('srv.immich.elsewhere', 'that address leads to {host}: if Immich is there, enter that one', { host: away.elsewhere });
+  if (first(function (w) { return w.answered; })) {
+    return msg('srv.immich.notImmich', 'no Immich answers there: enter the address and port it opens with in a browser');
+  }
+  return unreachable(whys[0].err);
+}
+
+/*
+ * From the phone: { c, server, port, key }, or { c, check: true } as its page
  * opens. The key is tried on the albums before it is kept; the user's name,
  * where the key may read it, is for the settings.
  */
 function link(body, cb) {
   if (!body || !codeValid(body.c)) return cb({ ok: false, expired: true, error: msg('srv.immich.expired', 'This code has expired. Open Immich in the TV\'s Home settings for a new one.') });
   if (body.check === true) return cb({ ok: true, valid: true });
-  var server = normaliseServer(body.server);
+  var tries = addresses(body.server, body.port);
   var key = String(body.key || '').trim();
-  if (!server) return cb({ ok: false, error: msg('srv.home.jfServer', 'the server address is not valid') });
+  if (!tries) return cb({ ok: false, error: msg('srv.home.jfServer', 'the server address is not valid') });
+  if (!isList(tries)) return cb({ ok: false, error: msg('srv.immich.badPort', 'the port is a number from 1 to 65535') });
   if (!/^[A-Za-z0-9_\-+=\/.]{16,128}$/.test(key)) return cb({ ok: false, error: msg('srv.immich.key', 'that is not an Immich API key: make one in Immich, Account settings, API keys') });
-  request(server, key, '/albums', false, null, function (err, st, list) {
-    if (err) return cb({ ok: false, error: unreachable(err) });
-    if (st === 401 || st === 403) return cb({ ok: false, error: msg('srv.immich.refused', 'Immich refused the API key: it needs album.read, asset.read and asset.view, and memory.read for the memories') });
-    if (st !== 200 || !isList(list)) return cb({ ok: false, error: msg('srv.immich.notImmich', 'that address did not answer as an Immich server; its port is usually 2283') });
+  findServer(tries, function (server, error) {
+    if (!server) return cb({ ok: false, error: error });
+    tryKey(server, key, function (refused, albumCount) {
+      if (refused) return cb({ ok: false, error: refused });
+      keep(server, key, albumCount, body.c, cb);
+    });
+  });
+}
+
+// cb(null, how many albums) for a key that lists them and shows their pictures, else cb(error).
+function tryKey(server, key, cb) {
+  request(server, key, '/albums', null, function (err, st, list) {
+    if (err) return cb(unreachable(err));
+    if (st === 401 || st === 403) return cb(msg('srv.immich.refused', 'Immich refused the API key: it needs album.read, asset.read and asset.view, and memory.read for the memories'));
+    if (st !== 200 || !isList(list)) return cb(msg('srv.immich.status', 'Immich answered {status}', { status: st }));
     // One album's cover asked for too: a key with album.read alone lists the albums but shows no picture.
     var cover = null;
     list.forEach(function (a) { if (!cover && a && UUID.test(String(a.albumThumbnailAssetId || ''))) cover = a.albumThumbnailAssetId; });
-    if (!cover) return keep(list.length);
-    request(server, key, '/assets/' + cover + '/thumbnail?size=thumbnail', true, null, function (e3, st3, pic) {
+    if (!cover) return cb(null, list.length);
+    request(server, key, '/assets/' + cover + '/thumbnail?size=thumbnail', { raw: true }, function (e3, st3, pic) {
       if (pic) pic.resume();
       if (!e3 && (st3 === 401 || st3 === 403)) {
-        return cb({ ok: false, error: msg('srv.immich.noPictures', 'Immich lists the albums but shows this key no picture: it needs asset.read and asset.view') });
+        return cb(msg('srv.immich.noPictures', 'Immich lists the albums but shows this key no picture: it needs asset.read and asset.view'));
       }
-      keep(list.length);
+      cb(null, list.length);
     });
   });
-  function keep(albumCount) {
-    request(server, key, '/users/me', false, null, function (e2, st2, me) {
-      var user = !e2 && st2 === 200 && me && typeof me.name === 'string' ? me.name : '';
-      try {
-        util.writeJsonAtomic(file(), { server: server, key: key, user: user }, 384);
-      } catch (e) {
-        return cb({ ok: false, error: msg('srv.immich.saveFailed', 'could not save the Immich details') });
-      }
-      delete codes[body.c];
-      cfg = null;
-      albumsCache = null;
-      albumCache = {};
-      memoriesCache = null;
-      saverCache = null;
-      console.log('immich: linked from a phone' + (user ? ', user ' + user : '') + ', ' + albumCount + ' albums');
-      cb({ ok: true, user: user, albums: albumCount });
-    });
-  }
+}
+
+function keep(server, key, albumCount, code, cb) {
+  request(server, key, '/users/me', null, function (e2, st2, me) {
+    var user = !e2 && st2 === 200 && me && typeof me.name === 'string' ? me.name : '';
+    try {
+      util.writeJsonAtomic(file(), { server: server, key: key, user: user }, 384);
+    } catch (e) {
+      return cb({ ok: false, error: msg('srv.immich.saveFailed', 'could not save the Immich details') });
+    }
+    delete codes[code];
+    cfg = null;
+    albumsCache = null;
+    albumCache = {};
+    memoriesCache = null;
+    saverCache = null;
+    console.log('immich: linked from a phone' + (user ? ', user ' + user : '') + ', ' + albumCount + ' albums');
+    cb({ ok: true, user: user, albums: albumCount });
+  });
 }
 
 function forget(cb) {
@@ -529,6 +702,7 @@ function forget(cb) {
 
 module.exports = {
   init: init,
+  addresses: addresses,
   albums: albums,
   album: album,
   memories: memories,

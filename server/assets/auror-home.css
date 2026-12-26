@@ -511,19 +511,31 @@ body{font-family:"Space Grotesk",sans-serif !important;color:#e0e4ea !important}
 #folderGrid .tile.app .nm{opacity:0}
 #folderGrid .tile.app.focus .nm{opacity:1}
 
-/* ---- Immich: the albums and an album's photos over Home, and one full screen ---- */
+/* ---- Immich: the albums and an album's photos over Home, in the order chosen, and one full screen, zoomed into or played ---- */
 #photos{position:absolute;left:0;top:0;width:1920px;height:1080px;padding:72px 120px 0;background:#15191f;z-index:3;
   visibility:hidden;opacity:0;-webkit-transition:opacity .22s,visibility 0s .22s;transition:opacity .22s,visibility 0s .22s}
 .photos #photos{visibility:visible;opacity:1;-webkit-transition-delay:0s;transition-delay:0s}
 .light #photos{background:#f3f5f7}
-#photos h2{font-size:56px;font-weight:300;letter-spacing:-.5px;line-height:1.15;margin:14px 0 6px;color:#e0e4ea;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#photos h2{max-width:900px;font-size:56px;font-weight:300;letter-spacing:-.5px;line-height:1.15;margin:14px 0 6px;color:#e0e4ea;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .light #photos h2{color:#111827}
 #phSub{font-family:"Space Mono",monospace;font-size:18px;color:#99a2af;text-transform:uppercase;letter-spacing:.04em}
 .light #phSub{color:#5d6472}
+#phSort{position:absolute;right:120px;top:122px;white-space:nowrap}
+#phSort .pl{margin-right:14px;font-family:"Space Mono",monospace;font-size:18px;color:#99a2af;text-transform:uppercase;letter-spacing:.04em}
+#phSort .ps{display:inline-block;margin-left:16px;padding:8px 18px;border-radius:10px;border:1px solid rgba(255,255,255,.12);font-size:22px;color:#c3cad4;outline:3px solid transparent;outline-offset:4px}
+#phSort .ps.on{background:#f5a000;border-color:#f5a000;color:#111827;font-weight:600}
+#phSort .ps.focus{outline-color:#f5a000}
+.light #phSort .pl{color:#5d6472}
+.light #phSort .ps{color:#374151;border-color:#d1d5db}
+.light #phSort .ps.on{color:#111827;border-color:#f5a000}
+.light #phSort .ps.focus{outline-color:#d98c00}
 #phWrap{position:relative;height:836px;margin:16px -16px 0;padding:24px 16px 0;overflow:hidden}
 #phGrid{position:relative;-webkit-transition:-webkit-transform .28s cubic-bezier(.2,.7,.2,1);transition:transform .28s cubic-bezier(.2,.7,.2,1)}
 #phEmpty{font-size:28px;color:#99a2af}
 .ph{position:absolute}
+.phh{position:absolute;left:0;width:1680px;padding-top:6px;font-size:26px;font-weight:400;line-height:34px;color:#c3cad4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.phh:first-letter{text-transform:uppercase}
+.light .phh{color:#374151}
 .ph.as img,.ph.alb .cv{display:block;border-radius:10px;background:#1c2028;outline:3px solid transparent;outline-offset:4px;
   -webkit-transition:-webkit-transform .12s cubic-bezier(.2,.7,.2,1),box-shadow .12s,outline-color .12s;transition:transform .12s cubic-bezier(.2,.7,.2,1),box-shadow .12s,outline-color .12s}
 .ph.as img{width:256px;height:144px;object-fit:cover}
@@ -541,7 +553,9 @@ body{font-family:"Space Grotesk",sans-serif !important;color:#e0e4ea !important}
 #viewer{position:absolute;left:0;top:0;width:1920px;height:1080px;background:#000;z-index:4;
   visibility:hidden;opacity:0;-webkit-transition:opacity .22s,visibility 0s .22s;transition:opacity .22s,visibility 0s .22s}
 .viewing #viewer{visibility:visible;opacity:1;-webkit-transition-delay:0s;transition-delay:0s}
-#vwPic{position:absolute;left:0;top:0;width:1920px;height:1080px;background-color:#000;background-position:center;background-repeat:no-repeat;background-size:contain}
+#viewer{overflow:hidden}
+#vwPic{position:absolute;left:0;top:0;width:1920px;height:1080px;background-color:#000;background-position:center;background-repeat:no-repeat;background-size:contain;
+  -webkit-transition:-webkit-transform .18s ease-out;transition:transform .18s ease-out}
 #vwVideo{display:none;position:absolute;left:0;top:0;width:1920px;height:1080px;background:#000}
 #viewer.playing #vwVideo{display:block}
 #viewer > .play{display:none;position:absolute;left:50%;top:50%;width:128px;height:128px;margin:-64px 0 0 -64px;border-radius:50%;background:rgba(0,0,0,.55)}
@@ -554,7 +568,29 @@ body{font-family:"Space Grotesk",sans-serif !important;color:#e0e4ea !important}
 #viewer.quiet #vwInfo{opacity:0}
 #vwWhen{font-size:36px;font-weight:300}
 #vwWhere{margin-top:4px;font-size:22px;color:rgba(255,255,255,.75)}
-#vwPos{position:absolute;right:120px;bottom:60px;font-family:"Space Mono",monospace;font-size:18px;color:rgba(255,255,255,.75)}
+#vwPos{position:absolute;right:120px;top:156px;font-family:"Space Mono",monospace;font-size:18px;color:rgba(255,255,255,.75)}
+#vwHint{margin-top:18px;font-family:"Space Mono",monospace;font-size:18px;color:rgba(255,255,255,.75);text-transform:uppercase;letter-spacing:.04em}
+#vwBar{display:none;position:relative;height:44px;margin-top:22px;line-height:44px;font-family:"Space Mono",monospace;font-size:22px}
+#viewer.playing #vwBar{display:block}
+#vwState{position:absolute;left:0;top:10px;width:24px;height:24px}
+#vwState:before,#vwState:after{content:"";position:absolute;top:1px;width:7px;height:22px;border-radius:1px;background:#fff}
+#vwState:before{left:3px}
+#vwState:after{left:14px}
+#vwState.paused:after{display:none}
+#vwState.paused:before{left:4px;top:0;width:0;height:0;border-radius:0;background:none;border-style:solid;border-width:12px 0 12px 19px;border-color:transparent transparent transparent #fff}
+#vwNow{position:absolute;left:48px}
+#vwLength{position:absolute;right:0}
+#vwTrack{position:absolute;left:160px;right:120px;top:0;height:44px;cursor:pointer}
+#vwTrack i{position:absolute;left:0;top:18px;height:8px;border-radius:4px;background:rgba(255,255,255,.25)}
+#vwTrack #vwLine{width:100%}
+#vwTrack #vwLoaded{background:rgba(255,255,255,.35)}
+#vwTrack #vwDone{background:#f5a000}
+#vwTrack #vwDone:after{content:"";position:absolute;right:-9px;top:-5px;width:18px;height:18px;border-radius:50%;background:#f5a000}
+#vwWait{display:none;position:absolute;left:50%;top:50%;width:72px;height:72px;margin:-36px 0 0 -36px;border-radius:50%;border:6px solid rgba(255,255,255,.25);border-top-color:#fff;
+  -webkit-animation:vwturn 1s linear infinite;animation:vwturn 1s linear infinite}
+#viewer.waiting #vwWait{display:block}
+@-webkit-keyframes vwturn{to{-webkit-transform:rotate(360deg)}}
+@keyframes vwturn{to{transform:rotate(360deg)}}
 
 /* ---- Home Assistant: the entities as tiles over Home, heating's own panel, a camera full screen ---- */
 #hapanel{position:absolute;left:0;top:0;width:1920px;height:1080px;padding:72px 120px 0;background:#15191f;z-index:3;

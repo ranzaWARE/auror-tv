@@ -942,13 +942,17 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     <div class="kick" translate="no">Immich</div>
     <h2 id="phTitle"></h2>
     <div id="phSub"></div>
+    <div id="phSort"></div>
     <div class="gwrap" id="phWrap"><div id="phGrid"></div><div id="phEmpty"></div></div>
   </section>
   <div id="viewer">
     <div id="vwPic"></div>
     <video id="vwVideo" preload="none"></video>
     <i class="play"></i>
-    <div id="vwInfo"><div id="vwWhen"></div><div id="vwWhere"></div><div id="vwPos"></div></div>
+    <i id="vwWait"></i>
+    <div id="vwInfo"><div id="vwWhen"></div><div id="vwWhere"></div><div id="vwPos"></div>
+      <div id="vwBar"><i id="vwState"></i><span id="vwNow"></span><div id="vwTrack"><i id="vwLine"></i><i id="vwLoaded"></i><i id="vwDone"></i></div><span id="vwLength"></span></div>
+      <div id="vwHint"></div></div>
   </div>
 
   <section id="haCard" role="dialog" aria-modal="true"></section>
@@ -975,6 +979,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
 <!-- ?r=2: the card files were once held a day (lib/routes.js), so a new address leaves an old copy behind. -->
 <script src="/assets/ha-card.js?r=2"></script>
 <script src="/assets/video-order.js"></script>
+<script src="/assets/auror-photos.js"></script>
 <script>
 /*
  * Glasshouse Home's view. Everything comes from /api/home/*: the layout shared
@@ -2805,7 +2810,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     if (recents.open) return strip.step(d);
     if (haCard.isOpen()) return haCard.wheel(target, d);
     // AUROR's photos, Home Assistant panel and settings: a notch is Down or Up there.
-    if (photos.open) return photos.viewer ? undefined : photosMove(d > 0 ? KEY.down : KEY.up);
+    if (photos.open) return photos.viewer ? viewerWheel(d) : photosMove(d > 0 ? KEY.down : KEY.up);
     if (ha.open) return ha.detail || ha.cam ? undefined : haMove(d > 0 ? KEY.down : KEY.up);
     if (settings.open) return settings.side || settings.editing ? undefined : settingsKey(d > 0 ? KEY.down : KEY.up);
     // In the guide and the player's channel list a notch is Down or Up.
@@ -5382,18 +5387,29 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
 
   /*
    * The Immich tile's albums, over Home: the albums four to a line, an
-   * album's photos and videos six to a line, and one full screen, where left
-   * and right go through the album and OK plays a video, or starts and stops
-   * the slideshow. Only the lines near the focus are drawn, since an album
-   * may hold thousands. Pictures and videos come through the server
-   * (lib/auror-immich), which has the key.
+   * album's photos and videos six to a line, both in the order chosen above
+   * them, and one full screen, which can be zoomed into, or played when it is
+   * a video. Only the lines near the focus are drawn, since an album may hold
+   * thousands. The sums are in auror-photos.js. Pictures and videos come
+   * through the server (lib/auror-immich), which has the key.
    */
-  var PH_VIEW_H = 780, PH_SLIDE_MS = 6000, PH_INFO_MS = 4000;
-  var KEY_PLAY = 415, KEY_PAUSE = 19;
+  var PH_VIEW_H = 780, PH_HEAD_H = 64, PH_SLIDE_MS = 6000, PH_INFO_MS = 4000;
+  var KEY_PLAY = 415, KEY_PAUSE = 19, KEY_REWIND = 412, KEY_FORWARD = 417;
+  var PH_SORT_KEY = 'glasshouse.immich.sort';
+  // list, lines and groups: what is on the grid, in its order. bar: the order in focus above it, or -1.
   var photos = { open: false, level: 'albums', albums: null, error: '', album: null, albumCol: 0, col: 0,
-    viewer: false, at: 0, slide: null, req: 0, drawn: {}, top: 0, info: null, playing: false };
+    list: [], groups: null, lines: [], sort: readPhotoSort(), bar: -1,
+    viewer: false, at: 0, slide: null, req: 0, drawn: {}, top: 0, info: null, playing: false,
+    zoom: 0, panX: 0, panY: 0, ratio: 0, sharp: null, sharpImg: null, sharpTimer: null, seekTo: null, seekTimer: null, seekAt: 0, seekRun: 0 };
 
   function immichPic(id, size) { return '/api/home/immich/thumb?id=' + encodeURIComponent(id) + '&size=' + size; }
+
+  // The orders last chosen, { albums, photos }: with none, the album last added to first, and each album its own.
+  function readPhotoSort() {
+    var kept = null;
+    try { kept = JSON.parse(window.localStorage.getItem(PH_SORT_KEY)); } catch (e) {}
+    return kept && typeof kept === 'object' ? kept : {};
+  }
 
   // A day as the TV's language writes it; with month, only its month and year.
   function photoDate(s, month) {
@@ -5407,14 +5423,55 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   function phLayout() {
     return photos.level === 'albums' ? { cols: 4, w: 384, gap: 40, pitch: 330 } : { cols: 6, w: 256, gap: 24, pitch: 168 };
   }
-  function phList() { return photos.level === 'albums' ? (photos.albums || []) : ((photos.album && photos.album.assets) || []); }
+  function phList() { return photos.list; }
   function phCol() { return photos.level === 'albums' ? photos.albumCol : photos.col; }
   function setPhCol(c) { if (photos.level === 'albums') photos.albumCol = c; else photos.col = c; }
+  function phLoading() { return photos.level === 'albums' ? !photos.albums : !(photos.album && photos.album.assets); }
+
+  function phSorts() { return photos.level === 'albums' ? AurorPhotos.ALBUM_SORTS : AurorPhotos.PHOTO_SORTS; }
+  function phSortNow() {
+    if (photos.level !== 'albums') return AurorPhotos.photoSort(photos.sort.photos, photos.album && photos.album.order);
+    return AurorPhotos.ALBUM_SORTS.indexOf(photos.sort.albums) !== -1 ? photos.sort.albums : 'added';
+  }
+  function phSortName(how) {
+    return how === 'added' ? t('home.immich.sortAdded', 'Last added to') : how === 'name' ? t('home.immich.sortName', 'Name')
+      : how === 'count' ? t('home.immich.sortCount', 'Most photos') : how === 'oldest' ? t('home.immich.sortOldest', 'Oldest')
+      : how === 'place' ? t('home.immich.sortPlace', 'Place') : how === 'type' ? t('home.immich.sortType', 'Type') : t('home.immich.sortNewest', 'Newest');
+  }
+
+  // What the grid shows, in the order chosen: made again when either changes.
+  function arrangePhotos() {
+    photos.groups = null;
+    if (phLoading()) photos.list = [];
+    else if (photos.level === 'albums') photos.list = AurorPhotos.sortAlbums(photos.albums, phSortNow());
+    else {
+      var shown = AurorPhotos.arrange(photos.album.assets, photos.album.order, phSortNow());
+      photos.list = shown.list;
+      photos.groups = shown.groups;
+    }
+    photos.lines = AurorPhotos.lines(photos.list.length, photos.groups, phLayout(), PH_HEAD_H);
+  }
+
+  function choosePhotoSort(how) {
+    photos.sort[photos.level === 'albums' ? 'albums' : 'photos'] = how;
+    try { window.localStorage.setItem(PH_SORT_KEY, JSON.stringify(photos.sort)); } catch (e) {}
+    setPhCol(0);
+    renderPhotos();
+  }
+
+  // A group's heading, from its first photo.
+  function phHeading(a) {
+    var how = phSortNow();
+    if (how === 'type') return a.video ? t('home.immich.videos', 'Videos') : t('home.immich.photos', 'Photos');
+    if (how === 'place') return a.place ? a.place + (a.country ? ', ' + a.country : '') : t('home.immich.noPlace', 'No place');
+    return photoDate(a.date, true) || t('home.immich.noDate', 'No date');
+  }
 
   function openPhotos() {
     photos.open = true;
     photos.level = 'albums';
     photos.viewer = false;
+    photos.bar = -1;
     stageClass();
     renderPhotos();
     var req = ++photos.req;
@@ -5456,22 +5513,33 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   }
 
   function renderPhotos() {
-    var list = phList(), albums = photos.level === 'albums', loading = albums ? !photos.albums : !(photos.album && photos.album.assets);
+    arrangePhotos();
+    var list = phList(), albums = photos.level === 'albums', loading = phLoading();
     $('phTitle').textContent = albums ? t('home.immich.albums', 'Albums') : photos.album.name;
     $('phSub').textContent = loading ? t('home.immich.loading', 'Loading…') : photos.error ? photos.error
       : albums ? (list.length === 1 ? t('home.immich.oneAlbum', '1 album') : t('home.immich.nAlbums', '{n} albums', { n: list.length }))
       : (list.length === 1 ? t('home.immich.oneItem', '1 photo or video') : t('home.immich.nItems', '{n} photos and videos', { n: list.length }));
     $('phEmpty').textContent = !loading && !photos.error && !list.length
       ? (albums ? t('home.immich.noAlbums', 'No albums on Immich yet.') : t('home.immich.emptyAlbum', 'This album is empty.')) : '';
+    drawPhotoSort();
     drawGrid(true);
   }
 
-  function phTile(it, i, L) {
+  // The orders above the grid, once there is something to order.
+  function drawPhotoSort() {
+    var now = phSortNow();
+    if (phList().length < 2) photos.bar = -1;
+    $('phSort').innerHTML = phList().length < 2 ? '' : '<span class="pl">' + esc(t('home.immich.sort', 'Sort by')) + '</span>' + phSorts().map(function (how, i) {
+      return '<span class="ps' + (how === now ? ' on' : '') + (i === photos.bar ? ' focus' : '') + '" data-s="' + i + '">' + esc(phSortName(how)) + '</span>';
+    }).join('');
+  }
+
+  function phTile(it, i, line, L) {
     var el = document.createElement('div');
     el.className = 'ph' + (photos.level === 'albums' ? ' alb' : ' as');
     el.setAttribute('data-p', i);
-    el.style.left = (i % L.cols) * (L.w + L.gap) + 'px';
-    el.style.top = Math.floor(i / L.cols) * L.pitch + 'px';
+    el.style.left = (i - line.from) * (L.w + L.gap) + 'px';
+    el.style.top = line.y + 'px';
     if (photos.level === 'albums') {
       var from = photoDate(it.from, true), to = photoDate(it.to, true);
       var when = from ? from + (to && to !== from ? ' – ' + to : '') : '';
@@ -5484,42 +5552,71 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     return el;
   }
 
+  function phHead(line) {
+    var el = document.createElement('div');
+    el.className = 'phh';
+    el.style.top = line.top + 'px';
+    el.textContent = phHeading(photos.groups[line.head].first);
+    return el;
+  }
+
   // The lines in view and two either side, the focused one kept in view.
   function drawGrid(reset) {
-    var grid = $('phGrid'), L = phLayout(), list = phList(), n = list.length, c = phCol();
-    if (reset) { grid.innerHTML = ''; photos.drawn = {}; photos.top = Math.max(0, Math.floor(c / L.cols) - 1); }
-    grid.style.height = Math.ceil(n / L.cols) * L.pitch + 'px';
-    var line = Math.floor(c / L.cols), view = Math.max(1, Math.floor(PH_VIEW_H / L.pitch));
-    if (line < photos.top) photos.top = line;
-    if (line > photos.top + view - 1) photos.top = line - view + 1;
-    grid.style.webkitTransform = grid.style.transform = 'translateY(' + (-photos.top * L.pitch) + 'px)';
-    var from = Math.max(0, (photos.top - 2) * L.cols), to = Math.min(n, (photos.top + view + 2) * L.cols);
-    for (var k in photos.drawn) {
-      if (photos.drawn.hasOwnProperty(k) && (+k < from || +k >= to)) { grid.removeChild(photos.drawn[k]); delete photos.drawn[k]; }
+    var grid = $('phGrid'), L = phLayout(), list = phList(), all = photos.lines, c = phCol(), wanted = {};
+    if (reset) { grid.innerHTML = ''; photos.drawn = {}; photos.top = 0; }
+    photos.top = AurorPhotos.scrollFor(all, AurorPhotos.lineOf(all, c), photos.top, L.pitch, PH_VIEW_H);
+    var end = all[all.length - 1];
+    grid.style.height = (end ? end.y + L.pitch : 0) + 'px';
+    grid.style.webkitTransform = grid.style.transform = 'translateY(' + -photos.top + 'px)';
+    function want(key, make) {
+      wanted[key] = true;
+      if (!photos.drawn[key]) { photos.drawn[key] = make(); grid.appendChild(photos.drawn[key]); }
+      return photos.drawn[key];
     }
-    for (var i = from; i < to; i++) {
-      if (!photos.drawn[i]) { photos.drawn[i] = phTile(list[i], i, L); grid.appendChild(photos.drawn[i]); }
-      var el = photos.drawn[i], want = el.className.replace(/ focus\b/, '') + (i === c ? ' focus' : '');
-      if (el.className !== want) el.className = want;
+    all.forEach(function (line, n) {
+      if (line.y + L.pitch * 3 <= photos.top || line.top >= photos.top + PH_VIEW_H + L.pitch * 2) return;
+      if (line.head !== -1) want('h' + n, function () { return phHead(line); });
+      for (var i = line.from; i < line.to; i++) {
+        var el = want(i, function () { return phTile(list[i], i, line, L); });
+        var cls = el.className.replace(/ focus\b/, '') + (i === c && photos.bar < 0 ? ' focus' : '');
+        if (el.className !== cls) el.className = cls;
+      }
+    });
+    for (var k in photos.drawn) {
+      if (photos.drawn.hasOwnProperty(k) && !wanted[k]) { grid.removeChild(photos.drawn[k]); delete photos.drawn[k]; }
     }
   }
 
+  function focusPhotoSort(i) {
+    photos.bar = i;
+    drawPhotoSort();
+    drawGrid();
+  }
+
   function photosMove(k) {
-    var L = phLayout(), n = phList().length, c = phCol();
+    var n = phList().length, c = phCol(), all = photos.lines;
     if (!n) return;
-    if (k === KEY.left && c % L.cols > 0) c--;
-    else if (k === KEY.right && c % L.cols < L.cols - 1 && c + 1 < n) c++;
-    else if (k === KEY.up && c - L.cols >= 0) c -= L.cols;
-    // Down from above a short last line goes to its last tile.
-    else if (k === KEY.down && Math.floor(c / L.cols) < Math.floor((n - 1) / L.cols)) c = Math.min(n - 1, c + L.cols);
-    else return;
-    setPhCol(c);
+    if (photos.bar >= 0) {
+      if (k === KEY.down) focusPhotoSort(-1);
+      else if (k === KEY.left && photos.bar > 0) focusPhotoSort(photos.bar - 1);
+      else if (k === KEY.right && photos.bar < phSorts().length - 1) focusPhotoSort(photos.bar + 1);
+      return;
+    }
+    var line = all[AurorPhotos.lineOf(all, c)], to = c;
+    if (k === KEY.left && c > line.from) to--;
+    else if (k === KEY.right && c + 1 < line.to) to++;
+    else if (k === KEY.up || k === KEY.down) to = AurorPhotos.vertical(all, c, k === KEY.up ? -1 : 1);
+    // Up from the first line, the orders.
+    if (to === -1 && k === KEY.up && n > 1) return focusPhotoSort(phSorts().indexOf(phSortNow()));
+    if (to === c || to === -1) return;
+    setPhCol(to);
     drawGrid();
   }
 
   function photosKey(k) {
     if (photos.viewer) return viewerKey(k);
     if (k === KEY.ok) {
+      if (photos.bar >= 0) return choosePhotoSort(phSorts()[photos.bar]);
       var list = phList(), c = phCol();
       if (!list[c]) return;
       return photos.level === 'albums' ? openAlbum(list[c]) : openViewer(c);
@@ -5527,8 +5624,12 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     photosMove(k);
   }
 
+  // A step at a time: a zoomed photo whole again, a video stopped, the grid, the albums, Home.
   function photosBack() {
+    if (photos.viewer && photos.zoom) return zoomTo(0);
+    if (photos.viewer && photos.playing) { stopVideo(); return showInfo(); }
     if (photos.viewer) return closeViewer();
+    photos.bar = -1;
     if (photos.level === 'album') {
       photos.req++;
       photos.level = 'albums';
@@ -5541,6 +5642,11 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
 
   // -------------------------------------------- full screen
 
+  function vwClass(name, on) {
+    var vw = $('viewer'), cls = vw.className.replace(new RegExp(' ' + name + '\\b', 'g'), '') + (on ? ' ' + name : '');
+    if (vw.className !== cls) vw.className = cls;
+  }
+
   function openViewer(i) {
     photos.viewer = true;
     photos.at = i;
@@ -5552,6 +5658,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     if (!photos.viewer) return;
     stopSlide();
     stopVideo();
+    resetZoom();
     photos.viewer = false;
     $('vwPic').style.backgroundImage = '';
     clearTimeout(photos.info);
@@ -5561,38 +5668,42 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     drawGrid();
   }
 
-  function stopVideo() {
-    var v = $('vwVideo');
-    photos.playing = false;
-    try { v.pause(); } catch (e) {}
-    v.removeAttribute('src');
-    try { v.load(); } catch (e) {}
-    $('viewer').className = $('viewer').className.replace(/ playing\b/, '');
-  }
-
   function showAsset() {
     var list = phList(), a = list[photos.at];
     if (!a) return;
     stopVideo();
+    resetZoom();
     var pic = $('vwPic'), small = immichPic(a.id, 'thumbnail'), big = immichPic(a.id, 'preview');
     // The small one at once, from the grid's cache; the large one once it is in.
     pic.style.backgroundImage = 'url(' + small + ')';
     var img = new Image(), at = photos.at;
-    img.onload = function () { if (photos.viewer && photos.at === at) pic.style.backgroundImage = 'url(' + big + ')'; };
+    photos.ratio = 0;
+    img.onload = function () {
+      if (!photos.viewer || photos.at !== at) return;
+      photos.ratio = img.naturalWidth / img.naturalHeight || 0;
+      if (photos.sharp !== a.id) pic.style.backgroundImage = 'url(' + big + ')';
+    };
     img.src = big;
     [photos.at - 1, photos.at + 1].forEach(function (j) { if (list[j]) new Image().src = immichPic(list[j].id, 'preview'); });
     $('vwWhen').textContent = photoDate(a.date);
     $('vwWhere').textContent = a.place || '';
-    $('vwPos').textContent = (photos.at + 1) + ' / ' + list.length + (photos.slide ? '  ·  ' + t('home.immich.slideshow', 'Slideshow') : '');
-    $('viewer').className = 'shown' + (a.video ? ' video' : '');
+    vwClass('video', a.video);
     showInfo();
   }
 
+  // The date, place and keys for a few seconds; for as long as a video is paused.
   function showInfo() {
-    var vw = $('viewer');
-    vw.className = vw.className.replace(/ quiet\b/g, '');
+    var a = phList()[photos.at], held = photos.playing && $('vwVideo').paused;
+    if (!a) return;
+    $('vwPos').textContent = (photos.at + 1) + ' / ' + phList().length + (photos.slide ? '  ·  ' + t('home.immich.slideshow', 'Slideshow') : '') +
+      (photos.zoom ? '  ·  ' + AurorPhotos.ZOOMS[photos.zoom] + '×' : '');
+    $('vwHint').textContent = held ? t('home.immich.hintPaused', 'Left and right: back and forward · OK: play · Back: stop')
+      : photos.playing ? t('home.immich.hintPlaying', 'Left and right: back and forward · OK: pause · Back: stop')
+      : a.video ? t('home.immich.hintVideo', 'OK: play') : photos.zoom ? t('home.immich.hintZoomed', 'Arrows: move · OK: closer · Back: whole photo')
+      : t('home.immich.hintPhoto', 'Up: zoom · OK: slideshow');
+    vwClass('quiet', false);
     clearTimeout(photos.info);
-    photos.info = setTimeout(function () { vw.className += ' quiet'; }, PH_INFO_MS);
+    if (!held) photos.info = setTimeout(function () { vwClass('quiet', true); }, PH_INFO_MS);
   }
 
   function stepAsset(d) {
@@ -5623,49 +5734,223 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     showAsset();
   }
 
+  // -------------------------------------------- a photo zoomed into
+
+  // photos.zoom is a step of AurorPhotos.ZOOMS, 0 the whole photo; the pan is in pixels from its middle.
+  function zoomTo(step) {
+    var before = AurorPhotos.ZOOMS[photos.zoom], a = phList()[photos.at];
+    step = AurorPhotos.clamp(step, 0, AurorPhotos.ZOOMS.length - 1);
+    if (!a || a.video || step === photos.zoom) return;
+    stopSlide();
+    photos.zoom = step;
+    // What is in the middle stays there.
+    var by = AurorPhotos.ZOOMS[step] / before;
+    panTo(photos.panX * by, photos.panY * by);
+    if (step) sharpen(a);
+    showInfo();
+  }
+
+  function panTo(x, y) {
+    var zoom = AurorPhotos.ZOOMS[photos.zoom], most = AurorPhotos.panLimits(photos.ratio, zoom, 1920, 1080), pic = $('vwPic');
+    photos.panX = AurorPhotos.clamp(x, -most.x, most.x);
+    photos.panY = AurorPhotos.clamp(y, -most.y, most.y);
+    pic.style.webkitTransform = pic.style.transform = zoom === 1 ? '' : 'translate(' + photos.panX + 'px,' + photos.panY + 'px) scale(' + zoom + ')';
+  }
+
+  // The part of the photo the pointer is over, as if it were whole.
+  function panToPointer() {
+    var most = AurorPhotos.panLimits(photos.ratio, AurorPhotos.ZOOMS[photos.zoom], 1920, 1080);
+    panTo((1 - 2 * pointerX / (window.innerWidth || 1920)) * most.x, (1 - 2 * pointerY / (window.innerHeight || 1080)) * most.y);
+  }
+
+  function resetZoom() {
+    clearTimeout(photos.sharpTimer);
+    // One still on its way is not waited for.
+    if (photos.sharpImg) { photos.sharpImg.onload = null; photos.sharpImg.src = ''; }
+    photos.sharpImg = photos.sharp = null;
+    photos.zoom = 0;
+    panTo(0, 0);
+  }
+
+  /*
+   * The photo at its full size in place of the preview, once a zoom has
+   * rested; the preview stays where the server has none to give. Browsers
+   * before Chromium 81 do not turn a photo by its EXIF, so they ask for
+   * upright ones only.
+   */
+  var turnsPhotos = !!(window.CSS && CSS.supports && CSS.supports('image-orientation', 'from-image'));
+  function sharpen(a) {
+    clearTimeout(photos.sharpTimer);
+    if (photos.sharpImg) return;
+    photos.sharpTimer = setTimeout(function () {
+      var img = photos.sharpImg = new Image(), src = immichPic(a.id, 'fullsize') + (turnsPhotos ? '' : '&upright=1');
+      img.onload = function () {
+        photos.sharp = a.id;
+        $('vwPic').style.backgroundImage = 'url(' + src + ')';
+      };
+      img.src = src;
+    }, 300);
+  }
+
+  function viewerWheel(d) {
+    if (photos.playing) return;
+    zoomTo(photos.zoom + (d < 0 ? 1 : -1));
+    if (photos.zoom && pointing) panToPointer();
+  }
+
+  // -------------------------------------------- a video
+
+  function stopVideo() {
+    var v = $('vwVideo');
+    photos.playing = false;
+    clearTimeout(photos.seekTimer);
+    photos.seekTimer = photos.seekTo = null;
+    try { v.pause(); } catch (e) {}
+    v.removeAttribute('src');
+    try { v.load(); } catch (e) {}
+    vwClass('playing', false);
+    vwClass('waiting', false);
+  }
+
+  function videoLength() {
+    var n = $('vwVideo').duration;
+    return n && isFinite(n) ? n : 0;
+  }
+
+  function drawVideoBar() {
+    var v = $('vwVideo'), length = videoLength(), now = photos.seekTo !== null ? photos.seekTo : v.currentTime || 0, loaded = 0;
+    if (!photos.playing) return;
+    for (var i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= now + 1) loaded = Math.max(loaded, v.buffered.end(i));
+    $('vwNow').textContent = AurorPhotos.clock(now);
+    $('vwLength').textContent = length ? AurorPhotos.clock(length) : '';
+    $('vwDone').style.width = (length ? Math.min(100, now / length * 100) : 0) + '%';
+    $('vwLoaded').style.width = (length ? Math.min(100, loaded / length * 100) : 0) + '%';
+    $('vwState').className = v.paused ? 'paused' : '';
+  }
+
+  // A video that cannot play says so, and one that has ended can be played again.
+  function hookVideo(v) {
+    if (v.aurorHooked) return;
+    v.aurorHooked = true;
+    v.addEventListener('error', function () {
+      if (!photos.playing) return;
+      stopVideo();
+      showInfo();
+      toast(t('home.immich.videoFailed', 'That video does not play here'), t('home.immich.videoFailedSub', 'Immich did not send it, or the TV cannot play its format'));
+    });
+    v.addEventListener('ended', function () { stopVideo(); showInfo(); });
+    v.addEventListener('waiting', function () { vwClass('waiting', photos.playing); });
+    v.addEventListener('playing', function () { vwClass('waiting', false); });
+    v.addEventListener('seeked', function () { if (!photos.seekTimer) photos.seekTo = null; vwClass('waiting', false); drawVideoBar(); });
+    ['play', 'pause'].forEach(function (what) {
+      v.addEventListener(what, function () { if (photos.playing) { drawVideoBar(); showInfo(); } });
+    });
+    ['timeupdate', 'progress', 'loadedmetadata', 'durationchange'].forEach(function (what) { v.addEventListener(what, drawVideoBar); });
+  }
+
   function playVideo() {
     var a = phList()[photos.at], v = $('vwVideo');
     if (!a || !a.video) return;
-    if (photos.playing) {
-      if (v.paused) v.play(); else v.pause();
-      return showInfo();
-    }
     stopSlide();
-    // A video that cannot play says so, and one that has ended can be played again.
-    if (!v.aurorHooked) {
-      v.aurorHooked = true;
-      v.addEventListener('error', function () {
-        if (!photos.playing) return;
-        stopVideo();
-        toast(t('home.immich.videoFailed', 'That video does not play here'), t('home.immich.videoFailedSub', 'Immich did not send it, or the TV cannot play its format'));
-      });
-      v.addEventListener('ended', function () { stopVideo(); showInfo(); });
-    }
+    hookVideo(v);
     photos.playing = true;
     v.src = '/api/home/immich/video?id=' + encodeURIComponent(a.id);
     v.play();
-    $('viewer').className += ' playing';
+    vwClass('playing', true);
+    vwClass('waiting', true);
+    drawVideoBar();
     showInfo();
+  }
+
+  /*
+   * To a second of the video. The bar goes there at once; the video once the
+   * keys rest, as each place asked for is another request to Immich.
+   */
+  function seekVideo(to) {
+    var length = videoLength();
+    if (!length) return;
+    photos.seekTo = AurorPhotos.clamp(to, 0, Math.max(0, length - 1));
+    clearTimeout(photos.seekTimer);
+    photos.seekTimer = setTimeout(function () {
+      photos.seekTimer = null;
+      try { $('vwVideo').currentTime = photos.seekTo; } catch (e) { photos.seekTo = null; }
+    }, 300);
+    drawVideoBar();
+    showInfo();
+  }
+
+  function seekVideoBy(d, seconds) {
+    var now = Date.now();
+    // Presses this close are one key held.
+    photos.seekRun = now - photos.seekAt < 350 ? photos.seekRun + 1 : 0;
+    photos.seekAt = now;
+    seekVideo((photos.seekTo !== null ? photos.seekTo : $('vwVideo').currentTime || 0) + d * (seconds || AurorPhotos.seekStep(photos.seekRun)));
+  }
+
+  function playingKey(k) {
+    var v = $('vwVideo');
+    if (k === KEY.left) return seekVideoBy(-1);
+    if (k === KEY.right) return seekVideoBy(1);
+    if (k === KEY_REWIND) return seekVideoBy(-1, 30);
+    if (k === KEY_FORWARD) return seekVideoBy(1, 30);
+    if (k === KEY.stop) { stopVideo(); return showInfo(); }
+    if (k === KEY.up || k === KEY.down) return showInfo();
+    if (k === KEY_PLAY || (k === KEY.ok && v.paused)) return void v.play();
+    if (k === KEY_PAUSE || k === KEY.ok) v.pause();
+  }
+
+  // -------------------------------------------- its keys and the pointer
+
+  function zoomedKey(k) {
+    // A fifth of the screen a press.
+    if (k === KEY.left) return panTo(photos.panX + 384, photos.panY);
+    if (k === KEY.right) return panTo(photos.panX - 384, photos.panY);
+    if (k === KEY.up) return panTo(photos.panX, photos.panY + 216);
+    if (k === KEY.down) return panTo(photos.panX, photos.panY - 216);
+    // Closer, and from the closest whole again.
+    if (k === KEY.ok) return zoomTo((photos.zoom + 1) % AurorPhotos.ZOOMS.length);
   }
 
   function viewerKey(k) {
     var a = phList()[photos.at];
+    if (!a) return;
+    if (photos.playing) return playingKey(k);
+    if (k === KEY.chUp || k === KEY.chDown) return zoomTo(photos.zoom + (k === KEY.chUp ? 1 : -1));
+    if (photos.zoom) return zoomedKey(k);
     if (k === KEY.left) { stopSlide(); return stepAsset(-1); }
     if (k === KEY.right) { stopSlide(); return stepAsset(1); }
+    if (k === KEY.up && !a.video) return zoomTo(1);
     if (k === KEY.up || k === KEY.down) return showInfo();
-    if (k === KEY.ok || k === KEY_PLAY || k === KEY_PAUSE) return a && a.video ? playVideo() : toggleSlide();
+    if (k === KEY.ok || k === KEY_PLAY || k === KEY_PAUSE) return a.video ? playVideo() : toggleSlide();
+  }
+
+  function viewerPointer(target, click) {
+    if (photos.zoom) {
+      if (click) zoomedKey(KEY.ok);
+      return photos.zoom ? panToPointer() : undefined;
+    }
+    if (!click) return showInfo();
+    if (photos.playing && within(target, 'vwTrack')) {
+      var bar = $('vwTrack').getBoundingClientRect();
+      return seekVideo((pointerX - bar.left) / bar.width * videoLength());
+    }
+    var x = pointerX / (window.innerWidth || 1920);
+    return x < 0.3 ? viewerKey(KEY.left) : x > 0.7 ? viewerKey(KEY.right) : viewerKey(KEY.ok);
   }
 
   function photosPointer(target, click) {
-    if (photos.viewer) {
-      if (!click) return showInfo();
-      var x = pointerX / (window.innerWidth || 1920);
-      return x < 0.3 ? viewerKey(KEY.left) : x > 0.7 ? viewerKey(KEY.right) : viewerKey(KEY.ok);
+    if (photos.viewer) return viewerPointer(target, click);
+    function has(el, name) { return el.hasAttribute && el.hasAttribute(name); }
+    while (target && target !== document.body && !has(target, 'data-p') && !has(target, 'data-s')) target = target.parentNode;
+    if (!target || target === document.body || target === document) return;
+    if (has(target, 'data-s')) {
+      var s = +target.getAttribute('data-s');
+      if (s !== photos.bar) focusPhotoSort(s);
+    } else {
+      var i = +target.getAttribute('data-p');
+      if (photos.bar >= 0) focusPhotoSort(-1);
+      if (i !== phCol()) { setPhCol(i); drawGrid(); }
     }
-    while (target && target !== document.body && !(target.hasAttribute && target.hasAttribute('data-p'))) target = target.parentNode;
-    if (!target || target === document.body) return;
-    var i = +target.getAttribute('data-p');
-    if (i !== phCol()) { setPhCol(i); drawGrid(); }
     if (click) photosKey(KEY.ok);
   }
 

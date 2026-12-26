@@ -1752,11 +1752,12 @@ function handleStaticRoute(req, res, u, pathname) {
     // longer has, or miss text it now does.
     // So is the script a custom launcher is given: a launcher written for a
     // newer one calls what an older copy lacks, and the playlist order Home calls.
+    // So are AUROR's own files, whose names and classes Home's markup counts on.
     // So are IPTV's files, which Home hands its own functions to as it loads them,
     // and the entity card Home and the Home Assistant bar build from their own:
     // held a day, an older card met a newer page and its sliders took half the card.
     var fresh = playlistAsset || ext === '.html' || ext === '.json' ||
-      /(^|\/)(i18n|home-kit|video-order|home-iptv|home-iptv-ui|iptv-names|iptv-finder|dashboard-iptv|ha-card|switcher)\.js$|(^|\/)(home-iptv|iptv-finder|ha-card|switcher)\.css$/.test(file);
+      /(^|\/)(i18n|home-kit|video-order|auror-photos|home-iptv|home-iptv-ui|iptv-names|iptv-finder|dashboard-iptv|ha-card|switcher)\.js$|(^|\/)(auror-home|home-iptv|iptv-finder|ha-card|switcher)\.css$/.test(file);
     var cacheHdr = fresh ? 'no-cache' : 'public, max-age=86400';
     var respondWithEntry = function (entry) {
       var etag = entry.etag || '"' + (displayVersionStr || '1') + '-' + entry.raw.length.toString(16) + '"';
