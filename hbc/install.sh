@@ -118,7 +118,9 @@ have=$(version_of "$D/tvweb.js")
 
 # Already this version, or newer - never downgrade: only make sure it is up. At
 # a cold boot the launch page can get here before the boot hook has started it.
-if [ -n "$have" ] && { [ "$have" = "$want" ] || newer "$have" "$want"; }; then
+# The same for a version that would not stay up and that tvwebctl took back
+# out: put in again at each start, it would fail for ever.
+if [ -n "$have" ] && { [ "$have" = "$want" ] || newer "$have" "$want" || [ "$(cat "$D/.put-back" 2>/dev/null)" = "$want" ]; }; then
   running || "$D/tvwebctl" start >/dev/null 2>&1
   link_hook
   adopt
@@ -137,27 +139,33 @@ cp -r "$SRC" "$S" || fail "could not copy the server files"
 # An older app can leave settings in the payload. Keep them out of both
 # upgrades and first-time setup. Only discard the staged copy.
 rm -f "$S/config.json" || fail "could not exclude settings from the stage"
-# Each file replaced is kept in .previous first, as the dashboard's update does:
-# tvwebctl puts them back if the new server will not stay up.
+# The files about to be replaced are kept in .previous first, as the dashboard's
+# update does: tvwebctl puts them back if the new server will not stay up. All
+# of them or none, as half would be put back over the new version; tvweb.js
+# last, so one there says the rest are. A run cut short after that left new
+# files among the installed ones, so its copy is the one to keep.
 P="$D/.previous"
-rm -rf "$P"
+if [ -n "$have" ] && [ "$(version_of "$P/tvweb.js")" != "$have" ]; then
+  rm -rf "$P"
+  ( cd "$S" && find . -type f ! -name 50-tvweb.sh ! -path ./tvweb.js; echo ./tvweb.js ) | while read -r f; do
+    [ -f "$D/$f" ] || continue
+    { mkdir -p "$P/$(dirname "$f")" && cp "$D/$f" "$P/$f"; } || exit 1
+  done || rm -rf "$P"
+fi
 # tvweb.js, which carries the version, goes last: a move cut short leaves the
 # old version, so the next run does it again rather than starting what is there.
 ( cd "$S" && find . -type f ) | while read -r f; do
   case "$f" in ./50-tvweb.sh|./tvweb.js) continue ;; esac
   mkdir -p "$D/$(dirname "$f")"
-  if [ -n "$have" ] && [ -f "$D/$f" ]; then
-    mkdir -p "$P/$(dirname "$f")" && cp "$D/$f" "$P/$f"
-  fi
   mv -f "$S/$f" "$D/$f"
 done
 # Every file moved, not only tvweb.js: the version alone passed an install that
 # was missing modules.
 [ -z "$(cd "$S" && find . -type f ! -name 50-tvweb.sh ! -path ./tvweb.js)" ] || fail "some server files did not move into place"
-if [ -n "$have" ] && [ -f "$D/tvweb.js" ]; then
-  mkdir -p "$P" && cp "$D/tvweb.js" "$P/tvweb.js"
-fi
 mv -f "$S/tvweb.js" "$D/tvweb.js" || fail "could not move tvweb.js into place"
+rm -f "$D/.put-back"
+# The age of an update is .previous's, which a copy kept from a run cut short predates.
+[ -d "$P" ] && touch "$P"
 chmod +x "$D/tvwebctl" 2>/dev/null
 # ares-package stores plain files as 0666. The server runs as root, so nothing
 # else on the TV may be able to change its code.

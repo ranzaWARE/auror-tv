@@ -1269,6 +1269,8 @@ function fromHomebrewChannel() {
 var HBC_APP_DEFAULT = '/media/developer/apps/usr/palm/applications/io.github.rorygallagher2024.lg-webos-dashboard';
 var HBC_CHECK_MS = 5 * 60000;
 var hbcMissing = 0, hbcTried = null;
+// The version tvwebctl took back out as it would not stay up.
+var PUT_BACK = path.join(__dirname, '.put-back');
 
 function hbcAppDir() {
   return readTrimmed(HBC_MARK) || HBC_APP_DEFAULT;
@@ -1294,7 +1296,7 @@ function checkHomebrewChannelApp() {
     try { src = fs.readFileSync(path.join(dir, 'payload/server/tvweb.js'), 'utf8'); } catch (e) {}
     var m = /^var TVWEB_VERSION = '([^']+)';/m.exec(src);
     var carried = m && m[1];
-    if (!carried || carried === hbcTried || !updater.verNewer(carried, TVWEB_VERSION)) return;
+    if (!carried || carried === hbcTried || carried === readTrimmed(PUT_BACK) || !updater.verNewer(carried, TVWEB_VERSION)) return;
     hbcTried = carried;
     console.log('update: the Homebrew Channel app carries v' + carried + ', installing it');
     runHomebrewChannelInstaller();
@@ -1417,7 +1419,12 @@ updater.init({
   installPackage: installer.installOwnPackage,
   // Marked as tried so the periodic check does not start a second installer
   // run over the same staging directory while this one is copying.
-  afterPackage: function (ver) { hbcTried = ver; runHomebrewChannelInstaller(); }
+  afterPackage: function (ver) {
+    hbcTried = ver;
+    // Asked for, so a version put back before (tvwebctl) is tried once more.
+    try { fs.unlinkSync(PUT_BACK); } catch (e) {}
+    runHomebrewChannelInstaller();
+  }
 });
 
 // Whether the picture is on, not a screen saver, as tvpower last said.
@@ -2224,7 +2231,14 @@ if (!CLI_MODE) {
   aurorAutoUpdate.start({
     updater: updater, config: CONFIG, control: doControl, writeSettings: routes.writeSettings,
     version: TVWEB_VERSION, stateFile: path.join(__dirname, 'auror-update.json'),
-    tvOff: function () { var p = liveState.state.snapshot().power; return !!p && p.systemOn === false; }
+    tvOff: function () { var p = liveState.state.snapshot().power; return !!p && p.systemOn === false; },
+    // An app going in, and a recording running or due in the next ten minutes.
+    occupied: function () {
+      var soon = Date.now() + 600000;
+      return installer.isWorking() || (!!iptv && require('./lib/iptv-recordings').all().some(function (r) {
+        return r.state === 'recording' || (r.state === 'scheduled' && r.start < soon);
+      }));
+    }
   });
   liveState.state.onChange(function (ev) {
     if (ev.group === 'power' && ev.key === 'systemOn' && typeof ev.value === 'boolean') aurorAutoUpdate.powerChanged(ev.value);

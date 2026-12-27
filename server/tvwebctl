@@ -289,24 +289,36 @@ release_volume_bar() {
 
 # An update that will not stay up, within PREV_WINDOW seconds of it: the files
 # it replaced, which it kept in .previous, are put back once, so the TV is not
-# left without a server until someone logs in. Each is copied beside its place
-# and renamed in, never written over, as BusyBox's shell reads this very script
-# as it runs it.
+# left without a server until someone logs in. Each is renamed into its place,
+# never written over, as BusyBox's shell reads this very script as it runs it.
 PREV_WINDOW=${TVWEB_PREV_WINDOW:-3600}
 restore_previous() {
   base=$(dirname "$APP")
   prev="$base/.previous"
   [ -f "$prev/tvweb.js" ] || return 0
-  [ $(( $(date +%s) - $(date -r "$prev" +%s 2>/dev/null || echo 0) )) -le "$PREV_WINDOW" ] || return 0
-  ( cd "$prev" && find . -type f ) | while read -r f; do
-    case "$f" in ./50-tvweb.sh) continue ;; esac
+  # Negative where the TV's clock was set back since, as before it has the time
+  # at boot: how old the update is is not known then.
+  age=$(( $(date +%s) - $(date -r "$prev" +%s 2>/dev/null || echo 0) ))
+  { [ "$age" -ge 0 ] && [ "$age" -le "$PREV_WINDOW" ]; } || return 0
+  bad=$(app_version)
+  # Moved, not copied: a full disk may be why the update would not start.
+  # tvweb.js, which .previous counts by, goes last, so a run cut short is
+  # finished by the next.
+  ( cd "$prev" && find . -type f ! -path ./tvweb.js; echo ./tvweb.js ) | while read -r f; do
     mkdir -p "$base/$(dirname "$f")"
-    cp "$prev/$f" "$base/$f.restore" && mv -f "$base/$f.restore" "$base/$f"
+    mv -f "$prev/$f" "$base/$f" || exit 1
   done
+  if [ -f "$prev/tvweb.js" ]; then
+    echo "$(date): the update would not stay up, and .previous could not be put back" >> "$RESTARTS"
+    return 0
+  fi
   chmod +x "$base/tvwebctl" 2>/dev/null
   rm -rf "$prev"
-  echo "$(date): the update would not stay up - v$(sed -n "s/^var TVWEB_VERSION = '\([^']*\)';.*/\1/p" "$APP") put back from .previous" >> "$RESTARTS"
+  # hbc/install.sh leaves this version alone, which its app still carries.
+  echo "$bad" > "$base/.put-back"
+  echo "$(date): the update would not stay up - v$(app_version) put back from .previous" >> "$RESTARTS"
 }
+app_version() { sed -n "s/^var TVWEB_VERSION = '\([^']*\)';.*/\1/p" "$APP"; }
 
 # A server restarted this many times in RESTART_WINDOW seconds is not coming
 # back soon: Glasshouse Home's page would wait on black, so LG's Home gets its

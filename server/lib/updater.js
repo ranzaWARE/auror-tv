@@ -22,10 +22,9 @@ var WHATS_NEW_MAX = 5;
 // The installed release and those before it, kept on the Server tab whether
 // or not a newer one is out.
 var RECENT_MAX = 3;
-// AUROR: the server alone, which auror.yml attaches to each release, not the whole repository's tarball.
-var UPDATE_TARBALL = 'https://github.com/' + UPDATE_REPO + '/releases/download/v';
-// The Homebrew Channel package each release carries, and the manifest naming
-// its file and sha256 (.github/workflows/homebrew-channel.yml).
+// AUROR: each release carries the server alone (auror.yml), taken rather than
+// the whole repository's tarball. The Homebrew Channel package beside it, and
+// the manifest naming its file and sha256, are homebrew-channel.yml's.
 var PACKAGE_ID = 'io.github.rorygallagher2024.lg-webos-dashboard';
 var RELEASE_DOWNLOAD = 'https://github.com/' + UPDATE_REPO + '/releases/download/v';
 var BOOT_HOOK = '/var/lib/webosbrew/init.d/50-tvweb';
@@ -492,7 +491,7 @@ function installUpdate(opts, cb) {
       try { mkdirp(stageDir); } catch (e) { return fail('could not create ' + stageDir + ': ' + e.message); }
       var gz = path.join(stageDir, 'release.tar.gz');
       console.log('update: downloading v' + ver);
-      fetch.download(UPDATE_TARBALL + ver + '/auror-server.tar.gz', gz, {}, function (e2) {
+      fetch.download(RELEASE_DOWNLOAD + ver + '/auror-server.tar.gz', gz, {}, function (e2) {
         if (e2) return fail(e2.message);
 
         var gzBuf;
@@ -541,8 +540,9 @@ function installUpdate(opts, cb) {
               // Stopped partway: the files copied so far are put back, so the
               // next start does not load old and new mixed.
               if (bad) {
-                var back = putBack(installed, added);
-                return fail('could not install ' + bad + (back ? ' (v' + currentVersion + ' put back)' : ' (v' + currentVersion + ' is in .previous)'));
+                if (!putBack(installed, added)) return fail('could not install ' + bad + ' (v' + currentVersion + ' is in .previous)');
+                // What is left there is no version to roll back to.
+                return rmrf(prevDir, function () { fail('could not install ' + bad + ' (v' + currentVersion + ' put back)'); });
               }
 
               if (fs.existsSync(BOOT_HOOK) && fs.existsSync(path.join(src, '50-tvweb.sh'))) {
@@ -588,7 +588,8 @@ function putBack(installed, added) {
     var rel = installed[i], dst = path.join(installDir, rel);
     try {
       if (added.indexOf(rel) !== -1) { if (fs.existsSync(dst)) fs.unlinkSync(dst); }
-      else installFile(path.join(prevDir, rel), dst, isExecutable(rel));
+      // Renamed, not copied: a full disk may be what stopped the install.
+      else fs.renameSync(path.join(prevDir, rel), dst);
     } catch (e) {
       console.error('update: could not put ' + rel + ' back: ' + e.message);
       ok = false;

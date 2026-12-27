@@ -7,7 +7,7 @@ var os = require('os');
 var path = require('path');
 var auto = require('../server/lib/auror-autoupdate');
 
-var summary, installs, settings, off, hour, installOk, busy;
+var summary, installs, settings, off, hour, installOk, busy, occupied;
 var config = { update: {} };
 var updater = {
   isBusy: function () { return busy; },
@@ -19,7 +19,7 @@ var clock = 1000000;
 function reset(opts) {
   opts = opts || {};
   summary = { available: true, latest: '0.122.201', installed: opts.version || '0.122.200' };
-  installs = 0; settings = []; off = false; hour = 14; installOk = true; busy = false;
+  installs = 0; settings = []; off = false; hour = 14; installOk = true; busy = false; occupied = false;
   config.update = {};
   if (!opts.keepState) { try { fs.unlinkSync(stateFile); } catch (e) {} }
   auto.start({
@@ -27,6 +27,7 @@ function reset(opts) {
     version: summary.installed, stateFile: stateFile, nowMs: function () { return clock; }, powerDelayMs: 0,
     control: function (action, v, cb) { assert.strictEqual(action, 'update'); installs++; cb(installOk ? { ok: true, updated: true } : { ok: false, error: 'no network' }); },
     tvOff: function () { return off; },
+    occupied: function () { return occupied; },
     writeSettings: function (patch, cb) { settings.push(patch); cb(null); },
     now: function () { var d = new Date(2026, 9, 27, hour, 30); return d; }
   });
@@ -55,6 +56,17 @@ step('or between 03:00 and 05:00 with the TV on', function () {
   assert.strictEqual(tick(), 'installed');
   hour = 5;
   assert.strictEqual(tick(), 'waiting');
+});
+
+step('a recording or an app going in is not cut short, TV off or not', function () {
+  reset();
+  off = true;
+  occupied = true;
+  assert.strictEqual(tick(), 'waiting');
+  assert.strictEqual(installs, 0);
+  assert.strictEqual(auto.status().error, null, 'and it is no failure');
+  occupied = false;
+  assert.strictEqual(tick(), 'installed');
 });
 
 step('nothing newer, nothing installed', function () {

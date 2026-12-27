@@ -97,7 +97,23 @@ function retries(done) {
                 assert.strictEqual(docCa.ok, 3);
                 assert.strictEqual(calls().length, 2);
                 console.log('  ✓ a host the TV\'s roots cannot verify is reached with Glasshouse\'s');
-                try { fs.unlinkSync(dir + '/wget'); } catch (e) {}
+
+              // Something in between that answers no TLS: a BusyBox wget would take whatever came next.
+              reset();
+              install('curl', 'echo "curl: (35) error:1408F10B:SSL routines:ssl3_get_record:wrong version number" >&2\nexit 35\n');
+              fs.renameSync(dir + '/wget', dir + '/busybox.nosuid');
+              fs.symlinkSync(dir + '/busybox.nosuid', dir + '/wget');
+              fetch.getJson('https://example.org/a.json', function (errTls) {
+              assert.ok(errTls && /wrong version number/.test(errTls.message), 'curl\'s reason: ' + (errTls && errTls.message));
+              assert.strictEqual(calls().length, 1, 'BusyBox\'s wget is not asked');
+              fs.unlinkSync(dir + '/wget');
+              fs.renameSync(dir + '/busybox.nosuid', dir + '/wget');
+              fetch.getJson('https://example.org/a.json', function (errGnu, docGnu) {
+              assert.ifError(errGnu);
+              assert.strictEqual(docGnu.ok, 2, 'a wget that checks certificates is');
+              console.log('  ✓ a curl that cannot agree on TLS (35) does not give way to BusyBox\'s wget, which checks no certificate');
+              fetch.init({ client: null });
+              try { fs.unlinkSync(dir + '/wget'); } catch (e) {}
 
               reset();
               cfg.fetch = { ip: '6' };
@@ -113,6 +129,8 @@ function retries(done) {
                 console.log('  ✓ fetch.ip names the first family and the other is the retry');
                 cfg.fetch = {};
                 downloads();
+              });
+              });
               });
             });
               });

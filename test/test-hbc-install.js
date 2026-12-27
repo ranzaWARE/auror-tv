@@ -3,7 +3,8 @@
  * times at once as an update from inside the app runs it twice, moves every
  * server file into place; a run waits for a live lock and takes over one left
  * by a run that is gone; a move cut short keeps the old version so the next
- * run does it again
+ * run does it again; the files replaced are all kept, or none; a version the
+ * watchdog took back out is not put in again
  *
  * Runs hbc/install.sh itself against an app and an install in a temporary
  * directory, with tvwebctl a stub that records what it was asked.
@@ -234,7 +235,61 @@ function cutShort(done) {
     check(ok, 'a file left behind fails the install (' + (res && res.error) + ')' + because(ok, how));
     check(/'1\.0\.0'/.test(read(path.join(t.d, 'tvweb.js')) || ''), 'and tvweb.js keeps the old version, so the next run does it again');
     check(!there(t.lock), 'the lock is gone afterwards');
-    done();
+    fs.unlinkSync(path.join(t.d, 'lib', 'sub'));
+    run(t, function (again, how2) {
+      var up = !!(again && again.ok && again.action === 'upgraded');
+      check(up, 'the next run finishes it' + because(up, how2));
+      check(keptOld(t), 'and what is kept to go back to is the old version, not the files the first run moved in');
+      done();
+    });
+  });
+}
+
+// Whether .previous holds the whole of version 1.0.0.
+function keptOld(t) {
+  var p = path.join(t.d, '.previous');
+  if (!/'1\.0\.0'/.test(read(path.join(p, 'tvweb.js')) || '')) return false;
+  for (var i = 0; i < FILES; i++) {
+    if (!/v1\.0\.0/.test(read(path.join(p, 'lib', 'm' + i + '.js')) || '')) return false;
+  }
+  return true;
+}
+
+function keepsPrevious(done) {
+  var t = setUp('keep');
+  run(t, function (res, how) {
+    var ok = !!(res && res.ok && res.action === 'upgraded');
+    check(ok && keptOld(t), 'an update keeps every file it replaced' + because(ok, how));
+    // One that cannot be copied: nothing is kept, rather than half of it.
+    var u = setUp('half');
+    write(path.join(u.app, 'payload', 'server', 'lib', 'odd'), '// new\n');
+    write(path.join(u.d, 'lib', 'odd'), '// old\n');
+    fs.chmodSync(path.join(u.d, 'lib', 'odd'), 0);
+    if (process.getuid && process.getuid() === 0) return done();
+    run(u, function (r2, how2) {
+      var ok2 = !!(r2 && r2.ok && r2.action === 'upgraded');
+      check(ok2, 'one with a file that cannot be kept goes in all the same' + because(ok2, how2));
+      check(!there(path.join(u.d, '.previous')), 'and keeps none, rather than half to be put back over it');
+      done();
+    });
+  });
+}
+
+// tvwebctl put 1.0.0 back as 2.0.0 would not stay up, and the app still carries 2.0.0.
+function takenOut(done) {
+  var t = setUp('takenout');
+  var mark = path.join(t.d, '.put-back');
+  write(mark, '2.0.0\n');
+  run(t, function (res, how) {
+    var ok = !!(res && res.ok && res.action === 'started' && res.version === '1.0.0');
+    check(ok, 'a version taken back out is not put in again, the old one is started' + because(ok, how));
+    write(mark, '1.9.0\n');
+    run(t, function (r2, how2) {
+      var ok2 = !!(r2 && r2.ok && r2.action === 'upgraded' && r2.version === '2.0.0');
+      check(ok2, 'another version goes in' + because(ok2, how2));
+      check(!there(mark), 'and the mark goes');
+      done();
+    });
   });
 }
 
@@ -246,7 +301,7 @@ function series(steps, done) {
 
 rmrf(root);
 mkdirp(root);
-series([raced, firstInstall, staleLock, folderInWay, liveLock, cutShort], function () {
+series([raced, firstInstall, staleLock, folderInWay, liveLock, cutShort, keepsPrevious, takenOut], function () {
   rmrf(root);
   if (failures) {
     console.log(failures + ' test-hbc-install.js assertion(s) FAILED\n');

@@ -100,6 +100,12 @@ function httpErrorStatus(err, stderr) {
 
 function isWget(bin) { return /wget$/.test(bin); }
 
+// BusyBox's wget, a link to busybox (busybox.nosuid on webOS), checks no certificate.
+function checksNoCertificate(bin) {
+  if (!isWget(bin)) return false;
+  try { return /busybox/i.test(path.basename(fs.realpathSync(bin))); } catch (e) { return true; }
+}
+
 function hostOf(url) {
   var m = /^https?:\/\/(?:[^\/@]*@)?([^\/:?#]+)/i.exec(String(url));
   return m ? m[1].toLowerCase() : 'the server';
@@ -223,6 +229,9 @@ function run(url, outFile, mode, opts, cb) {
   var i = 0, last = '', seen = {}, child = null, cancelled = false, finished = false;
   // Whether this request has gone on to Glasshouse's own root certificates.
   var withCa = false;
+  // Whether a curl could not agree on TLS with the server (35), as when something
+  // in between answers for it: a client that checks nothing must not go on.
+  var tlsFailed = false;
   var timer = null;
 
   function finish(err, body, bin) {
@@ -274,7 +283,7 @@ function run(url, outFile, mode, opts, cb) {
                                   { host: github ? 'GitHub' : host, detail: last ? ' (' + last + ')' : '' })));
     }
     var bin = list[i++];
-    if (seen[bin] || !fs.existsSync(bin)) return next();
+    if (seen[bin] || !fs.existsSync(bin) || (tlsFailed && checksNoCertificate(bin))) return next();
     seen[bin] = 1;
     attempt(bin, ipTries(bin), 0);
   }
@@ -328,6 +337,7 @@ function run(url, outFile, mode, opts, cb) {
                                       { host: github ? 'GitHub' : host })));
         }
         last = path.basename(bin) + ': ' + execErr(err, stderr);
+        if (err.code === 35 && !isWget(bin)) tlsFailed = true;
         return next();
       }
       fetchClient = bin;
