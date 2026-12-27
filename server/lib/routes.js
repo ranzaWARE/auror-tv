@@ -1564,7 +1564,8 @@ function lgHomeOptions(glasshouseHome, cb) {
 // The stream itself is lib/routes-home's, which opens it.
 function homeWheel(step) {
   if (barPressModule && barPressModule.anyShown()) return;
-  if (homeModule.wheelActive()) routesHome.sendWheel(step);
+  // Home can be missing: the server runs without it when its file does not load.
+  if (homeModule && homeModule.wheelActive()) routesHome.sendWheel(step);
 }
 
 

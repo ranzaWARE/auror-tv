@@ -11,6 +11,12 @@ var routes = require('../server/lib/routes');
 
 console.log('Running test-routes.js ...');
 
+(function testWheelWithoutHome() {
+  // Before any init, as on a TV where Home's file did not load: tvweb.js then passes no home.
+  assert.doesNotThrow(function () { routes.homeWheel(1); });
+  console.log('  ✓ the wheel does nothing where Home is not loaded');
+})();
+
 function createMockReq(opts) {
   opts = opts || {};
   var req = new events.EventEmitter();
