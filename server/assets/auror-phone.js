@@ -8,6 +8,7 @@
 var aurorPhone = (function () {
   var code = (location.search.match(/[?&]c=([0-9a-f]+)/) || [])[1] || '';
 
+  /** @returns {any} */
   function $(id) { return document.getElementById(id); }
 
   // Under the form, or in the element given.

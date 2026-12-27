@@ -47,7 +47,7 @@ var timers = [];
 var wall = fakeVideo(), preview = fakeVideo(), caption = { textContent: 'Above the bay' };
 var run = sandbox({
   wall: wall, preview: preview, caption: caption,
-  wallChoice: 'video', wallVideoNeedsRestart: false, walls: 0,
+  wallChoice: 'video', wallVideoNeedsRestart: false, walls: 0, photos: { playing: false },
   setTimeout: function (fn) { timers.push(fn); }
 },
   'var wallVideoEl = wall, tilePreview = { gen: 0, opening: null }, tvStream = { gen: 0, claim: -1, item: null }, iptv = { tvStream: tvStream };' +
@@ -100,13 +100,25 @@ preview.firstChild = {};
 assert.strictEqual(run('previewHoldsVideo()'), true);
 preview.firstChild = null;
 
+// AUROR: a video of Immich's, in its own <video> over Home.
+run('photos.playing = true');
+assert.strictEqual(run('previewHoldsVideo()'), true);
+wall.removeAttribute('src');
+run('wallVideoResume()');
+flush();
+assert.strictEqual(run('walls'), 1, 'the wallpaper stays away while an Immich video plays');
+run('photos.playing = false; wallVideoResume()');
+flush();
+assert.strictEqual(run('walls'), 2, 'and comes back after it');
+console.log('  ✓ an Immich video holds the decoder until it ends');
+
 // Another background: nothing to hand over or bring back.
 run('wallChoice', 'shuffle');
 wall.setAttribute('src', 'http://media.example/coast.mov');
 run('wallVideoYield(); wallVideoResume()');
 flush();
 assert.strictEqual(wall.getAttribute('src'), 'http://media.example/coast.mov');
-assert.strictEqual(run('walls'), 1);
+assert.strictEqual(run('walls'), 2);
 console.log('  ✓ only a video wallpaper hands over');
 
 // Playing with nothing on the screen's video output, as after the screen saver: loaded again on the second heartbeat.
@@ -114,7 +126,7 @@ var noteStart = src.indexOf('  function noteWallVideoOutput(onScreen) {');
 var noteEnd = src.indexOf('\n  }\n', noteStart);
 assert.ok(noteStart !== -1, 'noteWallVideoOutput is in home.html');
 var outPreview = fakeVideo();
-var runOut = sandbox({ preview: outPreview, wallVideoPlaying: true, wallVideoOffScreen: 0, wallVideoNeedsRestart: false,
+var runOut = sandbox({ preview: outPreview, photos: { playing: false }, wallVideoPlaying: true, wallVideoOffScreen: 0, wallVideoNeedsRestart: false,
   document: { documentElement: { classList: { contains: function () { return false; } } } } },
   'var tilePreview = { gen: 0, opening: null }, tvStream = { gen: 0, claim: -1, item: null }, iptv = { tvStream: tvStream };' +
   'function $() { return preview; }' + src.slice(start, src.indexOf('  function unloadWallVideo')) +

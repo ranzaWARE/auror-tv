@@ -47,7 +47,7 @@ function setup(wallLoaded) {
   if (wallLoaded) wall.attrs.src = 'http://media.example/coast.mov';
   var env = {
     document: { createElement: function () { return el(); } },
-    wallVideoEl: wall, wallChoice: 'video', unloads: 0, walls: 0, blanks: 0,
+    wallVideoEl: wall, wallChoice: 'video', unloads: 0, walls: 0, blanks: 0, photos: { playing: false },
     setTimeout: function (fn, ms) { timers.push({ fn: fn, ms: ms || 0 }); return timers.length; },
     clearTimeout: function () {}
   };
