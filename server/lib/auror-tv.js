@@ -40,6 +40,8 @@ var DROPBEAR = '/media/developer/apps/usr/palm/services/org.webosbrew.hbchannel.
 
 var luna = null;
 var control = null;
+/** @type {function(string): void} */
+var toast = function () {};
 var sshkeys = null;
 var nowMs = Date.now;
 var procDir = '/proc';
@@ -63,7 +65,8 @@ var musicSeenAt = 0;
 /**
  * @param {Object} opts
  * @param {function(string, Object, function(Object): void): void} opts.luna
- * @param {function(string, any, function(Object): void): void} opts.control doControl: 'toast' and 'powerOff'
+ * @param {function(string, any, function(Object): void): void} opts.control doControl: 'sleepTimer' and 'powerOff'
+ * @param {function(string): void} [opts.toast] a message on the TV, in its language
  * @param {Object} [opts.sshkeys] lib/sshkeys, for whether dropbear runs and what lets in
  * @param {string} [opts.stateDir] where the sleep timer's end is kept
  * @param {function(function({since: number, minutes: number, music: boolean}): void): void} [opts.saverState]
@@ -81,6 +84,7 @@ var musicSeenAt = 0;
 function init(opts) {
   luna = opts.luna;
   control = opts.control;
+  toast = opts.toast || function () {};
   sshkeys = opts.sshkeys || null;
   nowMs = opts.now || Date.now;
   procDir = opts.procDir || '/proc';
@@ -159,10 +163,10 @@ function forgetSleep() {
 function noteSleep(at, minutes, mine) {
   clearTimeout(sleep.warn);
   sleep = { at: at, minutes: minutes, mine: mine, warn: null };
-  if (mine && control) {
+  if (mine) {
     sleep.warn = setTimeout(function () {
       sleep.warn = null;
-      control('toast', msg('srv.auror.sleepWarn', 'The TV switches off in a minute. The timer on Home gives it longer.'), function () {});
+      toast(msg('srv.auror.sleepWarn', 'The TV switches off in a minute. The timer on Home gives it longer.'));
     }, Math.max(0, at - nowMs() - WARN_MS));
   }
   keepSleep();

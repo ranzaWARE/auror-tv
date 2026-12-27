@@ -34,7 +34,8 @@ var arpFile = ARP_FILE;
 var interfacesFn = function () { try { return os.networkInterfaces() || {}; } catch (e) { return {}; } };
 /** @type {function(Function, number): any} */
 var setTimer = setTimeout;
-var control = null;
+/** @type {function(string): void} */
+var toast = function () {};
 var cfg = null;
 
 /**
@@ -44,7 +45,7 @@ var cfg = null;
  * @param {string} [opts.arpFile] for tests
  * @param {function(): Object} [opts.interfaces] for tests
  * @param {function(Function, number): any} [opts.setTimeout] for tests
- * @param {function(string, any, function(Object): void): void} [opts.control] doControl, for the TV's toast
+ * @param {function(string): void} [opts.toast] a message on the TV, in its language
  */
 function init(opts) {
   stateDir = opts.stateDir;
@@ -52,7 +53,7 @@ function init(opts) {
   arpFile = opts.arpFile || ARP_FILE;
   interfacesFn = opts.interfaces || interfacesFn;
   setTimer = opts.setTimeout || setTimeout;
-  control = opts.control || null;
+  toast = opts.toast || function () {};
   cfg = null;
 }
 
@@ -215,7 +216,7 @@ function isStreamApp(app) {
 function beforeOpen(app, cb) {
   if (!isStreamApp(app) || !config().mac) return cb(false);
   wake(function (r) {
-    if (r.ok && control) control('toast', { text: msg('srv.wake.toast', 'Waking the computer for Steam Link…') }, function () {});
+    if (r.ok) toast(msg('srv.wake.toast', 'Waking the computer for Steam Link…'));
     cb(!!r.ok);
   });
 }

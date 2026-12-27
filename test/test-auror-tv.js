@@ -54,8 +54,9 @@ function got(fn, arg) {
   return out;
 }
 
+function toast(text) { controls.push(['toast', text]); }
 tv.init({
-  luna: luna, control: control, now: function () { return now; },
+  luna: luna, control: control, toast: toast, now: function () { return now; },
   procDir: proc, sshFlag: flag, dropbear: dropbear, sshStateDir: path.join(dir, 'sshd'),
   spawn: function (file, args) { spawned.push([file].concat(args)); return { unref: function () {} }; },
   kill: function (pid, signal) { killed.push([pid, signal]); }
@@ -151,7 +152,7 @@ console.log('  ✓ a refused power-off keeps the timer');
 // Kept across a restart of the server, as an update at night makes.
 var keptDir = path.join(dir, 'state');
 fs.mkdirSync(keptDir);
-var tvOpts = { luna: luna, control: control, now: function () { return now; }, stateDir: keptDir };
+var tvOpts = { luna: luna, control: control, toast: toast, now: function () { return now; }, stateDir: keptDir };
 tv.init(tvOpts);
 got(tv.setSleep, 60);
 assert.ok(fs.existsSync(path.join(keptDir, 'auror-sleep.json')));

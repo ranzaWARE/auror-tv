@@ -2204,12 +2204,18 @@ if (!CLI_MODE) {
   // Not at startup: a reboot brings the whole house back at once, and nothing
   // about this is urgent.
   updater.scheduleUpdateChecks(120000);
+  // In the TV's language: a toast has no page to translate it.
+  function aurorToast(text) {
+    doControl('toast', say.forLocale(text, clockFormat.qtLocale()), function (r) {
+      if (!r || !r.ok) console.error('auror: toast failed: ' + ((r && r.error) || 'no answer'));
+    });
+  }
   // AUROR: the Wi-Fi state, sleep timer, switching off and SSH on its Home (lib/auror-tv),
   // and switching off after the screen saver.
-  aurorTv.init({ luna: luna, control: doControl, sshkeys: sshKeys, stateDir: __dirname,
+  aurorTv.init({ luna: luna, control: doControl, toast: aurorToast, sshkeys: sshKeys, stateDir: __dirname,
     saverState: glasshouseHome ? aurorSaverState : null, canPower: function () { return !!CONFIG.allowPower; } });
   aurorHa.init({ stateDir: __dirname, control: doControl });
-  aurorWake.init({ stateDir: __dirname, control: doControl });
+  aurorWake.init({ stateDir: __dirname, toast: aurorToast });
   aurorSong.init({ luna: luna });
   // AUROR: the song's beat for Mimus in its screen saver, heard from the audio output (lib/auror-beat).
   if (glasshouseHome) aurorBeat.init({ home: glasshouseHome, screensavers: screensavers, webosVersion: telemetry.detectWebosVersion() });

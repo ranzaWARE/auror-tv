@@ -46,7 +46,7 @@ function reset() {
                wlan0: [{ family: 4, address: '10.1.2.3', internal: false }] };
     },
     setTimeout: function (fn, ms) { timers.push({ fn: fn, ms: ms }); },
-    control: function (cmd, value, cb) { toasts.push({ cmd: cmd, value: value }); cb({ ok: true }); }
+    toast: function (text) { toasts.push(text); }
   });
 }
 
@@ -98,8 +98,7 @@ try {
   wake.beforeOpen({ id: 'com.limelight.webos', title: 'Moonlight' }, function (w) { later = w; });
   assert.strictEqual(later, true);
   assert.strictEqual(sent.length, 8);
-  assert.strictEqual(toasts.length, 1, 'the TV says the computer is being woken');
-  assert.strictEqual(toasts[0].cmd, 'toast');
+  assert.deepEqual(toasts, ['Waking the computer for Steam Link…'], 'the TV says the computer is being woken');
   assert.strictEqual(wake.isStreamApp({ id: 'x.y', title: 'Moonlight TV' }), true, 'by its title too');
   call(wake.save, { mac: '' });
   wake.beforeOpen({ id: 'com.limelight.webos', title: 'Moonlight' }, function (w) { later = w; });
