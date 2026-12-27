@@ -37,7 +37,8 @@ remote="/tmp/$name.raw"
 die() { echo "beat-record: $*" >&2; exit 2; }
 is_number() { case "$1" in ''|*[!0-9.]*|.*|*.|*.*.*) return 1 ;; esac; }
 
-case "$name" in ''|*[!A-Za-z0-9._+-]*|.*) die "name takes letters, digits and . _ + - only, not starting with a dot" ;; esac
+# No +: the name goes into a pattern on the TV, where it would mean something else.
+case "$name" in ''|*[!A-Za-z0-9._-]*|.*) die "name takes letters, digits and . _ - only, not starting with a dot" ;; esac
 [ "$bpm" = unknown ] || { is_number "$bpm" && [ "$bpm" != 0 ]; } || die "bpm is a number or unknown"
 case "$steady" in y|n) ;; *) die "steady is y or n" ;; esac
 [ -z "$steady_from" ] || is_number "$steady_from" || die "steadyFrom is a number of seconds"

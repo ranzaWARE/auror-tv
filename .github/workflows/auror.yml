@@ -5,6 +5,10 @@
 # check fails on the merge, a pull request is opened to finish it by hand. A
 # push to main that changes the server gets a release too.
 # scripts/auror-release.py has the version rules.
+#
+# Three jobs, as the checks and the package run code from npm and PyPI: that
+# job has no token that can write here, and the ones that have run only this
+# repository's script, git and gh.
 name: AUROR releases
 
 on:
@@ -12,13 +16,15 @@ on:
     - cron: '23 5 * * *'
   push:
     branches: [main]
+    # What goes onto a TV: RELEASED in scripts/auror-release.py.
     paths:
       - 'server/**'
+      - 'hbc/**'
+      - 'native/**'
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 # One at a time, so two runs cannot both push main or tag one version.
 concurrency:
@@ -26,8 +32,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  prepare:
     runs-on: ubuntu-latest
+    name: Merge and version
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      sync: ${{ steps.sync.outputs.sync }}
+      glasshouse: ${{ steps.sync.outputs.glasshouse }}
+      release: ${{ steps.version.outputs.release }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       # GitHub's own token cannot push a commit that changes a workflow, which
       # a Glasshouse release often does: the AUROR_TOKEN secret, a token with
@@ -35,20 +50,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: main
-          fetch-depth: 0   # the tags, for the next version and the entity check
+          fetch-depth: 0   # the tags, for the next version
           token: ${{ secrets.AUROR_TOKEN || github.token }}
 
       - name: git identity
         run: |
           git config user.name 'AUROR releases'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-
-      # Here as on Glasshouse: check-entity-stability.py and check-upgrade.js
-      # compare with its release tags, which this repository does not have.
-      # Fetched for this run only: a tag on a release not merged yet points at
-      # workflow changes, which GitHub's own token may not push.
-      - name: Glasshouse's release tags
-        run: git fetch -q --no-tags https://github.com/rorygallagher2024/glasshouse.git 'refs/tags/v*:refs/tags/v*'
 
       - name: merge Glasshouse's latest release
         id: sync
@@ -62,80 +70,157 @@ jobs:
         if: steps.sync.outputs.sync != 'conflict'
         run: ./scripts/auror-release.py version >> "$GITHUB_OUTPUT"
 
-      # What CI runs (checks.yml and dashboards.yml), since a release goes
-      # onto TVs without anyone trying it first.
-      - name: checks
-        id: checks
+      - name: release notes
         if: steps.version.outputs.release == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/auror-release.py notes
+
+      # The merge and the version, not on main until the checks pass. main's
+      # last commit is in it too, as git writes no empty bundle: a version set
+      # by hand leaves nothing new to pass on.
+      - name: commits for the other jobs
+        if: steps.version.outputs.release == 'yes'
+        run: git bundle create dist/main.bundle HEAD --not origin/main^
+      - uses: actions/upload-artifact@v7
+        if: steps.version.outputs.release == 'yes'
+        with:
+          name: release
+          path: dist
+          retention-days: 7
+
+  check:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'yes'
+    runs-on: ubuntu-latest
+    name: Checks and package
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      - run: git fetch -q "$RUNNER_TEMP/release/main.bundle" HEAD && git checkout -q --detach FETCH_HEAD
+
+      # Here as on Glasshouse: check-entity-stability.py and check-upgrade.js
+      # compare with its release tags, which this repository does not have.
+      - name: Glasshouse's release tags
+        run: git fetch -q --no-tags https://github.com/rorygallagher2024/glasshouse.git 'refs/tags/v*:refs/tags/v*'
+
+      # What CI runs (checks.yml and dashboards.yml), since a release goes
+      # onto TVs without anyone trying it first. One command a line: after &&
+      # a failure would not stop the step.
+      - name: checks
         run: |
           ./scripts/check-es5.py
-          node --check server/tvweb.js && for f in server/lib/*.js; do node --check "$f"; done
+          for f in server/tvweb.js server/lib/*.js; do node --check "$f"; done
           ./scripts/check-ui-ids.py
           ./scripts/check-module-calls.py
           ./scripts/check-strings.py
           ./scripts/check-screensavers.py
           ./scripts/check-drift.py
           ./scripts/check-entity-stability.py
-          shellcheck server/deploy.sh server/tvwebctl server/50-tvweb.sh tvstats.sh
-          npm ci && npx tsc
+          shellcheck server/deploy.sh server/tvwebctl server/50-tvweb.sh tvstats.sh scripts/check-all.sh scripts/tv.sh
+          ./scripts/auror-demo.py "$RUNNER_TEMP/demo"
+          npm ci
+          npx tsc
           ./scripts/check-entities.py --stats test/fixtures/stats-b8-webos4.json
           node test/run-all.js
           node scripts/check-upgrade.js
-          npm install --no-save playwright-core
+          npm install --no-save playwright-core@1.66.1
           BROWSER_CHANNEL=chrome node scripts/check-dashboards.js
 
-      # The tests again on webOS 6's node (the C1's), which accepts less than
-      # the runner's; checks.yml runs the other TVs' too, but not on a merge
-      # made here. tvwebctl's suite ran above.
+      # The tests again on the TVs' own node, which accepts less than the
+      # runner's: webOS 2's, 4's and 6's (the C1's). checks.yml does it for a
+      # pull request, not for a merge made here. tvwebctl's suite ran above.
       - uses: actions/setup-node@v7
-        if: steps.version.outputs.release == 'yes'
+        with:
+          node-version: '0.10'
+      - run: node --version && TEST_SKIP=tvwebctl node test/run-all.js
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '0.12'
+      - run: node --version && TEST_SKIP=tvwebctl node test/run-all.js
+      - uses: actions/setup-node@v7
         with:
           node-version: '8.12'
-      - name: tests on node 8.12
-        id: node812
-        if: steps.version.outputs.release == 'yes'
-        run: node --version && TEST_SKIP=tvwebctl node test/run-all.js
+      - run: node --version && TEST_SKIP=tvwebctl node test/run-all.js
       - uses: actions/setup-node@v7
-        if: steps.version.outputs.release == 'yes'
         with:
           node-version: '22'
 
-      - name: pull request for a merge that failed the checks
-        if: failure() && steps.sync.outputs.sync == 'merged' && (steps.checks.outcome == 'failure' || steps.node812.outcome == 'failure')
-        env:
-          GH_TOKEN: ${{ secrets.AUROR_TOKEN || github.token }}
-          GLASSHOUSE_TAG: ${{ steps.sync.outputs.glasshouse }}
-        run: ./scripts/auror-release.py checks-failed
-
-      - name: push main
-        if: steps.version.outputs.release == 'yes'
-        run: git push origin HEAD:main
-
-      - name: release notes
-        if: steps.version.outputs.release == 'yes'
-        run: ./scripts/auror-release.py notes
-
-      # The package and its manifest, as homebrew-channel.yml attaches to a
-      # release: a Homebrew Channel install updates from them. That workflow
-      # does not run for a release made here, by this run's token.
-      # And the server alone, which an install without the Homebrew Channel
-      # downloads (lib/updater), not the whole repository.
+      # The package and its manifest, which a Homebrew Channel install updates
+      # from, and the server alone, which an install without the Homebrew
+      # Channel downloads (lib/updater), not the whole repository. Zig builds
+      # the Magic Remote's Home relay (native/homerelay) into the package.
       - name: package
-        if: steps.version.outputs.release == 'yes'
         env:
-          VERSION: ${{ steps.version.outputs.version }}
-        # Zig builds the Magic Remote's Home relay (native/homerelay) into the package, as on Glasshouse.
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           pip install ziglang==0.14.1
-          npm install -g @webos-tools/cli@3.2.6 && python3 scripts/build-ipk.py
+          npm install -g @webos-tools/cli@3.2.6
+          python3 scripts/build-ipk.py
           git archive --format=tar.gz --prefix="auror-tv-$VERSION/" -o dist/auror-server.tar.gz HEAD server
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
 
-      - name: publish
-        if: steps.version.outputs.release == 'yes'
+  publish:
+    needs: [prepare, check]
+    runs-on: ubuntu-latest
+    name: Publish
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.AUROR_TOKEN || github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}
+      - run: git fetch -q "$RUNNER_TEMP/release/main.bundle" HEAD && git checkout -q --detach FETCH_HEAD
+      - name: push main
+        run: git push origin HEAD:main
+      # One call, the files with it: a release out before its package would be
+      # one every TV fails to install for 12 h (#60).
+      - name: release
         env:
           GH_TOKEN: ${{ secrets.AUROR_TOKEN || github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
-        # One call, the files with it: a release out before its package would
-        # be one every TV fails to install for 12 h (#60).
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          gh release create "v$VERSION" dist/*.ipk dist/*.manifest.json dist/auror-server.tar.gz --target "$(git rev-parse HEAD)" --title "AUROR v$VERSION" --notes-file dist/notes.md
+          cd "$RUNNER_TEMP/package"
+          gh release create "v$VERSION" ./*.ipk ./*.manifest.json auror-server.tar.gz --repo "$GITHUB_REPOSITORY" \
+            --target "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" --title "AUROR v$VERSION" --notes-file "$RUNNER_TEMP/release/notes.md"
+
+  checks-failed:
+    needs: [prepare, check]
+    if: always() && needs.check.result == 'failure' && needs.prepare.outputs.sync == 'merged'
+    runs-on: ubuntu-latest
+    name: Pull request for a merge that failed the checks
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.AUROR_TOKEN || github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      - run: git fetch -q "$RUNNER_TEMP/release/main.bundle" HEAD && git checkout -q --detach FETCH_HEAD
+      - env:
+          GH_TOKEN: ${{ secrets.AUROR_TOKEN || github.token }}
+          GLASSHOUSE_TAG: ${{ needs.prepare.outputs.glasshouse }}
+        run: ./scripts/auror-release.py checks-failed

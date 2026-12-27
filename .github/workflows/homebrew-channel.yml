@@ -10,15 +10,34 @@ on:
 
 permissions:
   contents: write
-  actions: write
 
 jobs:
+  # AUROR: auror.yml's releases come with their package, which a TV may be
+  # downloading by now, so it is not built and put in again: this is for a
+  # release published by hand.
+  attached:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      manifest: ${{ steps.look.outputs.manifest }}
+    steps:
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" --jq '[.assets[].name | select(endswith(".manifest.json"))] | length')
+          echo "manifest=$n" >> "$GITHUB_OUTPUT"
+
   package:
+    needs: attached
+    if: needs.attached.outputs.manifest == '0'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
 
       # The server's updater compares the tag against TVWEB_VERSION, and the
       # package is named from TVWEB_VERSION; a mismatch would ship one version
@@ -60,8 +79,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$GITHUB_REF_NAME" dist/*.ipk dist/*.manifest.json --clobber
 
-      # The site's hbc.json, AUROR's repository for the Homebrew Channel, lists
-      # the latest release's manifest: rebuilt once it is attached.
+  # AUROR: the site's hbc.json, its repository for the Homebrew Channel, lists
+  # the latest release's manifest: rebuilt once it is attached.
+  listing:
+    needs: [attached, package]
+    if: always() && needs.attached.result == 'success' && needs.package.result != 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
       - name: republish the Homebrew Channel listing
         env:
           GH_TOKEN: ${{ github.token }}

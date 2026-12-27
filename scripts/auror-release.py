@@ -38,14 +38,15 @@ STRINGS = re.compile(r'^server/assets/i18n/[a-z-]+\.json$')
 TVWEB = 'server/tvweb.js'
 VERSION_LINE = re.compile(r"^var TVWEB_VERSION = '([^']+)';$", re.M)
 FIRST_BUILD = 101
-DRY = os.environ.get('AUROR_DRY_RUN') == '1'
+# What a release puts on the TV: the server, and what else builds its package.
+RELEASED = ('server', 'hbc', 'native')
 
 
-def sh(*cmd, check=True, capture=True):
-    r = subprocess.run(cmd, text=True, capture_output=capture)
-    if check and r.returncode:
-        sys.exit('%s failed:\n%s%s' % (' '.join(cmd), r.stdout or '', r.stderr or ''))
-    return (r.stdout or '').strip() if capture else ''
+def sh(*cmd):
+    r = subprocess.run(cmd, text=True, capture_output=True)
+    if r.returncode:
+        sys.exit('%s failed:\n%s%s' % (' '.join(cmd), r.stdout, r.stderr))
+    return r.stdout.strip()
 
 
 def ok(*cmd):
@@ -79,11 +80,9 @@ def auror_tags():
 
 
 def latest_upstream():
-    # A given tag instead, for a run by hand or a dry run here.
-    if os.environ.get('AUROR_GLASSHOUSE_TAG'):
-        return os.environ['AUROR_GLASSHOUSE_TAG'], ''
-    r = json.loads(sh('gh', 'api', 'repos/%s/releases/latest' % UPSTREAM))
-    return r['tag_name'], r.get('body') or ''
+    # A given tag instead, for a run by hand and test/test-auror-release.js.
+    return os.environ.get('AUROR_GLASSHOUSE_TAG') or \
+        json.loads(sh('gh', 'api', 'repos/%s/releases/latest' % UPSTREAM))['tag_name']
 
 
 def resolve_version_conflicts(path):
@@ -126,8 +125,9 @@ def merge_strings(path):
         return False
     # Glasshouse's order, with AUROR's own keys after the key they follow in AUROR's.
     order, mine = list(theirs), list(ours)
+    # One Glasshouse dropped goes too, unless AUROR had changed it.
     for i, k in enumerate(mine):
-        if k in theirs or k in base:
+        if k in theirs or (k in base and ours[k] == base[k]):
             continue
         prev = next((mine[j] for j in range(i - 1, -1, -1) if mine[j] in order), None)
         order.insert(order.index(prev) + 1 if prev else 0, k)
@@ -142,6 +142,8 @@ def merge_strings(path):
             v = o                         # one English, AUROR's translation of it
         elif o and t and b and o.get('from') == b.get('from'):
             v = t                         # the English changed upstream: its translation
+        elif o and t is None:
+            v = o                         # changed by AUROR, dropped by Glasshouse
         else:
             return False
         if v is not None:
@@ -178,18 +180,17 @@ def sync_prs():
 
 def close_superseded(tag):
     """Sync pull requests for an older Glasshouse release: the newer one has them."""
-    if DRY:
-        return
+    new = parse(tag)
     for p in sync_prs():
         old = parse(p['headRefName'][len(SYNC_BRANCH):])
-        if p['state'] != 'OPEN' or not old or old >= parse(tag):
+        if p['state'] != 'OPEN' or not old or not new or old >= new:
             continue
         sh('gh', 'pr', 'close', str(p['number']), '--comment', 'Superseded by Glasshouse %s.' % tag)
         ok('git', 'push', 'origin', '--delete', p['headRefName'])
 
 
 def sync():
-    tag, body = latest_upstream()
+    tag = latest_upstream()
     sh('git', 'fetch', '--no-tags', UPSTREAM_URL, 'refs/tags/%s:refs/glasshouse/%s' % (tag, tag))
     ref = 'refs/glasshouse/' + tag
     close_superseded(tag)
@@ -202,9 +203,6 @@ def sync():
             sh('git', 'merge', '--abort')
             return out(sync=open_sync_pr(tag, ref, conflict_body(tag, left)), glasshouse=tag)
         sh('git', 'commit', '--no-edit')
-    os.makedirs('dist', exist_ok=True)
-    with open('dist/glasshouse-notes.md', 'w', encoding='utf-8') as f:
-        f.write(body)
     out(sync='merged', glasshouse=tag)
 
 
@@ -217,9 +215,6 @@ def conflict_body(tag, files):
 def open_sync_pr(tag, ref, body):
     """A pull request from sync/glasshouse-<tag> at ref: 'conflict', or 'closed' when one was closed unmerged."""
     branch = SYNC_BRANCH + tag
-    if DRY:
-        print('would open a pull request for %s:\n%s' % (tag, body), file=sys.stderr)
-        return 'conflict'
     prs = [p for p in sync_prs() if p['headRefName'] == branch]
     # Closed without merging, by someone who chose to: not opened again.
     if any(p['state'] == 'CLOSED' and not p['mergedAt'] for p in prs) and not any(p['state'] == 'OPEN' for p in prs):
@@ -235,12 +230,12 @@ def open_sync_pr(tag, ref, body):
 
 def checks_failed():
     """Glasshouse merged clean, but a check failed: the merge goes up for a hand fix."""
-    tag = os.environ.get('GLASSHOUSE_TAG') or latest_upstream()[0]
+    tag = os.environ['GLASSHOUSE_TAG']
     run = '%s/%s/actions/runs/%s' % (os.environ.get('GITHUB_SERVER_URL', 'https://github.com'),
                                      os.environ.get('GITHUB_REPOSITORY', ''), os.environ.get('GITHUB_RUN_ID', ''))
     body = ('Glasshouse %s merges into main, but the release checks failed on the merge: %s\n\n'
             'Fix it on this branch and merge it into main; the next run publishes an AUROR release.' % (tag, run))
-    out(sync=open_sync_pr(tag, 'HEAD', body), glasshouse=tag)
+    open_sync_pr(tag, 'HEAD', body)
 
 
 def next_version(code, last):
@@ -258,13 +253,29 @@ def next_version(code, last):
 def version():
     tags = auror_tags()
     last = tags[0] if tags else None
-    if last and ok('git', 'diff', '--quiet', last, 'HEAD', '--', 'server'):
+    if last and ok('git', 'diff', '--quiet', last, 'HEAD', '--', *RELEASED):
         return out(release='none', version=last.lstrip('v'))
     nxt = next_version(code_version(), last.lstrip('v') if last else None)
     if nxt != code_version():
         set_code_version(nxt)
         sh('git', 'commit', '-q', '-m', 'AUROR v%s' % nxt, '--', TVWEB)
-    out(release='yes', version=nxt, previous=(last or '').lstrip('v'))
+    out(release='yes', version=nxt)
+
+
+def merged_upstream(prev):
+    """The newest Glasshouse release main has and AUROR's release `prev` did not, or None."""
+    sh('git', 'fetch', '-q', '--no-tags', UPSTREAM_URL, 'refs/tags/v*:refs/glasshouse/v*')
+    since = ['--no-merged', prev] if prev else []
+    refs = sh('git', 'for-each-ref', '--format=%(refname:lstrip=2)', '--merged', 'HEAD', *since, 'refs/glasshouse/')
+    return max((r for r in refs.split() if parse(r)), key=parse, default=None)
+
+
+def upstream_summary(tag):
+    """What a Glasshouse release's notes say above "## Details"; '' where GitHub does not answer."""
+    r = subprocess.run(['gh', 'api', 'repos/%s/releases/tags/%s' % (UPSTREAM, tag), '--jq', '.body'],
+                       capture_output=True, text=True)
+    m = re.search(r'^##[ \t]+Details[ \t]*$', r.stdout, re.M) if r.returncode == 0 else None
+    return r.stdout[:m.start()].strip() if m else ''
 
 
 def notes():
@@ -274,22 +285,17 @@ def notes():
     prev = next((t for t in tags if t.lstrip('v') != ver), None)
     rng = '%s..HEAD' % prev if prev else 'HEAD'
     # Glasshouse's own commits are its release's to describe, not AUROR's.
-    ok('git', 'fetch', '-q', '--no-tags', 'https://github.com/%s.git' % UPSTREAM, 'refs/tags/v*:refs/glasshouse/v*')
+    glasshouse = merged_upstream(prev)
     subjects = [s for s in sh('git', 'log', '--no-merges', '--format=%s', rng, '--not', '--glob=refs/glasshouse/*',
-                              '--', 'server').split('\n')
+                              '--', *RELEASED).split('\n')
                 if s and not s.startswith('AUROR v')]
-    glass = ''
-    if os.path.exists('dist/glasshouse-notes.md'):
-        glass = open('dist/glasshouse-notes.md', encoding='utf-8').read()
-    m = re.search(r'^##[ \t]+Details[ \t]*$', glass, re.M)
-    glass_summary = (glass[:m.start()] if m else '').strip()
-    merged = re.findall(r'^Merge Glasshouse (v[\d.]+)$', sh('git', 'log', '--merges', '--format=%s', rng), re.M)
     summary = []
-    if merged:
-        summary.append('Glasshouse %s, with AUROR on top.' % merged[0])
-        if glass_summary:
-            summary.append(glass_summary)
-    if subjects and not merged:
+    if glasshouse:
+        summary.append('Glasshouse %s, with AUROR on top.' % glasshouse)
+        said = upstream_summary(glasshouse)
+        if said:
+            summary.append(said)
+    if subjects and not glasshouse:
         summary.append('AUROR: ' + '; '.join(subjects[:3]) + ('; and more.' if len(subjects) > 3 else '.'))
     elif subjects:
         summary.append('Also from AUROR: ' + '; '.join(subjects[:3]) + '.')
@@ -300,7 +306,6 @@ def notes():
     os.makedirs('dist', exist_ok=True)
     with open('dist/notes.md', 'w', encoding='utf-8') as f:
         f.write('\n\n'.join(summary) + '\n\n' + '\n'.join(details) + '\n')
-    out(notes='dist/notes.md')
 
 
 if __name__ == '__main__':

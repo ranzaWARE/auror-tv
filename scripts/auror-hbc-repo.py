@@ -4,13 +4,13 @@ AUROR's repository for the Homebrew Channel: one package, AUROR's build of
 Glasshouse, under Glasshouse's own app id, so the Homebrew Channel installs it
 over Glasshouse and offers each release after.
 
-    ./scripts/auror-hbc-repo.py site/hbc.json [--manifest file]
+    ./scripts/auror-hbc-repo.py site/hbc.json
 
 The latest release's manifest is put in the listing, as the Homebrew Channel's
 own repository does, so its app reads the version without asking GitHub; its
 ipkUrl is made absolute to that release, so a listing a release behind still
-installs. Without a manifest (none given and GitHub not answering) the listing
-names only the manifest's URL, which the Homebrew Channel then reads itself.
+installs. Where GitHub does not answer, the listing names only the manifest's
+URL, which the Homebrew Channel then reads itself.
 """
 import json
 import os
@@ -26,10 +26,7 @@ TITLE = 'AUROR TV'
 DESCRIPTION = 'Glasshouse con la Home di AUROR, in italiano. Si installa sopra Glasshouse e ne tiene le impostazioni.'
 
 
-def latest_manifest(path):
-    if path:
-        with open(path, encoding='utf-8') as f:
-            return json.load(f)
+def latest_manifest():
     try:
         with urllib.request.urlopen(MANIFEST_URL, timeout=30) as r:
             return json.loads(r.read().decode('utf-8'))
@@ -43,8 +40,7 @@ def main():
     if not args or args[0].startswith('-'):
         sys.exit(__doc__.strip().split('\n\n')[1])
     out = args[0]
-    given = args[args.index('--manifest') + 1] if '--manifest' in args else None
-    manifest = latest_manifest(given)
+    manifest = latest_manifest()
     if manifest is not None:
         ver, ipk = str(manifest.get('version', '')), str(manifest.get('ipkUrl', ''))
         sha = str((manifest.get('ipkHash') or {}).get('sha256', ''))
