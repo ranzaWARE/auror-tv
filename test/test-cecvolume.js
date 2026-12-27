@@ -14,7 +14,9 @@ var waitFor = require('./wait-for').waitFor;
 
 console.log('Running test-cecvolume.js ...');
 
-var dir = fs.mkdtempSync ? fs.mkdtempSync(path.join(os.tmpdir(), 'cecvolume-')) : os.tmpdir();
+// node 0.10 and 0.12 have no mkdtempSync. Not the temp folder itself: the suite runs on both in turn, and the second would find the first's files.
+var dir = fs.mkdtempSync ? fs.mkdtempSync(path.join(os.tmpdir(), 'cecvolume-')) : path.join(os.tmpdir(), 'cecvolume-' + process.pid + '-' + Date.now());
+if (!fs.mkdtempSync) fs.mkdirSync(dir);
 var log = path.join(dir, 'cecmessages');
 
 var steps = [];

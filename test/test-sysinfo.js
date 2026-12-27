@@ -64,7 +64,9 @@ assert.strictEqual(blank.hbchannel, null);
 assert.strictEqual(blank.cpuMaxHz, null);
 
 // read() takes the files, once.
-var dir = fs.mkdtempSync ? fs.mkdtempSync(path.join(os.tmpdir(), 'sysinfo-')) : os.tmpdir();
+// node 0.10 and 0.12 have no mkdtempSync. Not the temp folder itself: the suite runs on both in turn, and the second would find the first's files.
+var dir = fs.mkdtempSync ? fs.mkdtempSync(path.join(os.tmpdir(), 'sysinfo-')) : path.join(os.tmpdir(), 'sysinfo-' + process.pid + '-' + Date.now());
+if (!fs.mkdtempSync) fs.mkdirSync(dir);
 var infoFile = path.join(dir, 'device_info.json');
 fs.writeFileSync(infoFile, JSON.stringify(C2));
 sysinfo.setPaths({ deviceInfo: infoFile, hbchannel: path.join(dir, 'none.json'), cpuMaxFreq: path.join(dir, 'none') });
