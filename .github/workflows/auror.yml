@@ -16,11 +16,15 @@ on:
     - cron: '23 5 * * *'
   push:
     branches: [main]
-    # What goes onto a TV: RELEASED in scripts/auror-release.py.
+    # What goes onto a TV: RELEASED in scripts/auror-release.py. The tests and
+    # this file too, as a fix to one lets out a release its checks held back;
+    # with nothing held back, the script releases nothing.
     paths:
       - 'server/**'
       - 'hbc/**'
       - 'native/**'
+      - 'test/**'
+      - '.github/workflows/auror.yml'
   workflow_dispatch:
 
 permissions:
