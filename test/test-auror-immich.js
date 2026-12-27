@@ -145,6 +145,13 @@ function fakeRes(cb) {
 }
 
 var server, steps = [];
+// Whether the phone's page finds its code still good.
+function live(c) {
+  var ok = null;
+  immich.link({ c: c, check: true }, function (r) { ok = r.ok; });
+  return ok;
+}
+
 function step(name, fn) { steps.push([name, fn]); }
 
 step('not linked, it says so; a stale code or a refused key keeps nothing', function (done) {
@@ -321,9 +328,9 @@ step('the code shown is kept while asked for or used, and lapses ten minutes aft
   clock += 9 * 60000;
   assert.strictEqual(immich.pair('http://tv:8080').url, url, 'asked again, the same code');
   clock += 9 * 60000;
-  assert.ok(immich.codeValid(code));
+  assert.ok(live(code));
   clock += 10 * 60000 + 1;
-  assert.strictEqual(immich.codeValid(code), false, 'left alone, it lapses');
+  assert.strictEqual(live(code), false, 'left alone, it lapses');
   assert.notStrictEqual(immich.pair('http://tv:8080').url, url);
   immich.init(dir);
   done();
@@ -454,6 +461,28 @@ step('memories not answered are asked again, not kept for half an hour', functio
       done();
     });
   });
+});
+
+step('a new key for the same Immich keeps the screen saver\'s album', function (done) {
+  immich.setSaverAlbum(A1, function () {
+    var code = /c=([0-9a-f]+)/.exec(immich.pair('http://tv:8080').url)[1];
+    immich.link({ c: code, server: server, key: KEY }, function (r) {
+      assert.ok(r.ok, r.error);
+      assert.strictEqual(immich.status().saverAlbum, A1);
+      done();
+    });
+  });
+});
+
+step('an answer from an Immich unlinked meanwhile is not kept', function (done) {
+  immich.init(dir);
+  var kept = fs.readFileSync(path.join(dir, 'immich.json'), 'utf8');
+  immich.albums(function (r) {
+    assert.strictEqual(r.ok, false);
+    assert.ok(/not linked/.test(r.error), r.error);
+    done();
+  });
+  immich.forget(function () { fs.writeFileSync(path.join(dir, 'immich.json'), kept); });
 });
 
 step('unlinking removes the key', function (done) {

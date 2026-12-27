@@ -51,6 +51,26 @@ function init(ctx) {
   if (ctx.homeModule !== undefined) homeModule = ctx.homeModule;
 }
 
+/*
+ * A name only the home network can answer for: with no dot, or ending as
+ * routers and mDNS end theirs. A page elsewhere cannot have one, so it cannot
+ * reach the TV under it through DNS rebinding.
+ */
+var HOME_NAME = /^[a-z0-9-]+$|\.(local|lan|home|internal|home\.arpa)$/i;
+
+/*
+ * AUROR's routes link accounts, list albums and hand out the codes in the QR
+ * codes: refused under a name a rebinding page can have, unless the token
+ * comes with the request. An IP address, localhost and the names in
+ * apps.hosts are as in lib/routes (hostAllowed). True when refused.
+ */
+function aurorForeignHost(req, res, u, pathname) {
+  var name = String(req.headers.host || '').replace(/:\d*$/, '').replace(/\.$/, '');
+  if (hostAllowed(req) || HOME_NAME.test(name) || aurorTokenGiven(u.query, req)) return false;
+  return aurorRefuse(req, res, pathname, msg('srv.auror.hostRefused',
+    'AUROR does not answer under this address: use the TV\'s IP address, or add the name to apps.hosts in config.json.'));
+}
+
 // The TV's own pages ask for localhost; a page reached through a rebinding
 // name comes from 127.0.0.1 as well, but under its own name.
 function aurorFromTVPage(req) {
@@ -212,7 +232,7 @@ function handleHomeGet(req, res, u, pathname, reply) {
     '/api/home/immich/video': function () { homeModule.immich.video(q, req, res); }
   };
   if (!Object.prototype.hasOwnProperty.call(routes, pathname)) return false;
-  if (!aurorTvOnly(req, res, pathname)) routes[pathname]();
+  if (!aurorTvOnly(req, res, pathname) && !aurorForeignHost(req, res, u, pathname)) routes[pathname]();
   return true;
 }
 
@@ -262,7 +282,7 @@ function handleHomePost(req, res, u, pathname, body, reply) {
     '/api/home/immich/saver': function () { homeModule.immich.setSaverAlbum(body && body.album !== undefined ? body.album : null, reply); }
   };
   if (!Object.prototype.hasOwnProperty.call(routes, pathname)) return false;
-  if (!aurorTvOnly(req, res, pathname)) routes[pathname]();
+  if (!aurorTvOnly(req, res, pathname) && !aurorForeignHost(req, res, u, pathname)) routes[pathname]();
   return true;
 }
 
@@ -276,20 +296,33 @@ function sendPage(res, name) {
   });
 }
 
+// The services linked from a phone: each one's page in assets/, and what keeps the details it sends.
+var LINKED = {
+  jellyfin: { page: 'jellyfin-phone.html', link: function (body, cb) { homeModule.jellyfin.link(body, cb); } },
+  // TMDB's key, for AUROR's search (lib/auror-search).
+  tmdb: { page: 'search-phone.html', link: function (body, cb) { homeModule.search.link(body, cb); } },
+  immich: { page: 'immich-phone.html', link: function (body, cb) { homeModule.immich.link(body, cb); } },
+  ha: { page: 'ha-phone.html', link: aurorHa.link }
+};
+
 /*
- * The phone's page for linking Jellyfin, and what it sends. Only with a live
- * code from the TV's settings; the details are tried before they are kept.
+ * A service's page for a phone, and the details it sends, which only a live
+ * code from the TV's settings lets in and which are tried before they are kept.
  */
-function handleJellyfinPhone(req, res, u, pathname) {
-  var jf = homeModule.jellyfin;
-  if (pathname === '/jellyfin' && req.method === 'GET') return sendPage(res, 'jellyfin-phone.html');
-  if (pathname === '/jellyfin/link' && req.method === 'POST') {
+function handleLinkPhone(req, res, pathname, name) {
+  if (pathname === '/' + name && req.method === 'GET') return sendPage(res, LINKED[name].page);
+  if (pathname === '/' + name + '/link' && req.method === 'POST') {
     return readJsonBody(req, res, function (body) {
-      jf.link(body, function (r) { send(res, r.ok || r.needUser ? 200 : 400, JSON.stringify(r)); });
+      LINKED[name].link(body, function (r) { answerPhone(res, r); });
     });
   }
-  send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
+  notFound(res);
 }
+
+// needUser: Jellyfin asking which user, for the page to offer them.
+function answerPhone(res, r) { send(res, r.ok || r.needUser ? 200 : r.expired ? 403 : 400, JSON.stringify(r)); }
+
+function notFound(res) { send(res, 404, JSON.stringify({ ok: false, error: 'not found' })); }
 
 // One of AUROR's photos (lib/auror-gallery), or with thumb, its small copy.
 function sendPhoto(req, res, u) {
@@ -332,43 +365,15 @@ function handlePhotosPhone(req, res, u, pathname) {
       answer(gallery.setSettings({ mode: body.mode, every: body.every }));
     });
   }
-  send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
+  notFound(res);
 }
 
-// The phone's page for Home Assistant's address and token, and the entities for the TV (lib/auror-ha).
+// Home Assistant's page also chooses the entities for the TV (lib/auror-ha), with the same code.
 function handleHaPhone(req, res, u, pathname) {
-  var answer = function (r) { send(res, r.ok ? 200 : (r.expired ? 403 : 400), JSON.stringify(r)); };
-  if (pathname === '/ha' && req.method === 'GET') return sendPage(res, 'ha-phone.html');
+  function answer(r) { answerPhone(res, r); }
   if (pathname === '/ha/entities' && req.method === 'GET') return aurorHa.entities(String((u.query && u.query.c) || ''), answer);
-  if ((pathname === '/ha/link' || pathname === '/ha/choose') && req.method === 'POST') {
-    return readJsonBody(req, res, function (body) {
-      if (pathname === '/ha/link') return aurorHa.link(body, answer);
-      aurorHa.choose(body, answer);
-    });
-  }
-  send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
-}
-
-// The phone's page for Immich's address and key (lib/auror-immich), as for Jellyfin.
-function handleImmichPhone(req, res, pathname) {
-  if (pathname === '/immich' && req.method === 'GET') return sendPage(res, 'immich-phone.html');
-  if (pathname === '/immich/link' && req.method === 'POST') {
-    return readJsonBody(req, res, function (body) {
-      homeModule.immich.link(body, function (r) { send(res, r.ok ? 200 : 400, JSON.stringify(r)); });
-    });
-  }
-  send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
-}
-
-// The phone's page for TMDB's key, for AUROR's search (lib/auror-search), as for Jellyfin.
-function handleTmdbPhone(req, res, pathname) {
-  if (pathname === '/tmdb' && req.method === 'GET') return sendPage(res, 'search-phone.html');
-  if (pathname === '/tmdb/link' && req.method === 'POST') {
-    return readJsonBody(req, res, function (body) {
-      homeModule.search.link(body, function (r) { send(res, r.ok ? 200 : 400, JSON.stringify(r)); });
-    });
-  }
-  send(res, 404, JSON.stringify({ ok: false, error: 'not found' }));
+  if (pathname === '/ha/choose' && req.method === 'POST') return readJsonBody(req, res, function (body) { aurorHa.choose(body, answer); });
+  handleLinkPhone(req, res, pathname, 'ha');
 }
 
 /*
@@ -376,12 +381,12 @@ function handleTmdbPhone(req, res, pathname) {
  * one-time code in the TV's QR code stands in for the token. True when answered.
  */
 function handlePhoneRoute(req, res, u, pathname) {
-  if ((pathname === '/jellyfin' || pathname === '/jellyfin/link') && homeModule) { handleJellyfinPhone(req, res, u, pathname); return true; }
-  if ((pathname === '/tmdb' || pathname === '/tmdb/link') && homeModule) { handleTmdbPhone(req, res, pathname); return true; }
-  if ((pathname === '/photos' || pathname.indexOf('/photos/') === 0) && homeModule) { handlePhotosPhone(req, res, u, pathname); return true; }
-  if ((pathname === '/immich' || pathname === '/immich/link') && homeModule) { handleImmichPhone(req, res, pathname); return true; }
-  if (pathname === '/ha' || pathname.indexOf('/ha/') === 0) { handleHaPhone(req, res, u, pathname); return true; }
-  return false;
+  var name = String(pathname).split('/')[1];
+  if (name === 'ha') handleHaPhone(req, res, u, pathname);
+  else if (homeModule && name === 'photos') handlePhotosPhone(req, res, u, pathname);
+  else if (homeModule && Object.prototype.hasOwnProperty.call(LINKED, name)) handleLinkPhone(req, res, pathname, name);
+  else return false;
+  return true;
 }
 
 module.exports = {

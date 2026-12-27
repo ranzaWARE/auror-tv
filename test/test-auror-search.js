@@ -59,6 +59,13 @@ function setUp(opts) {
 }
 
 var steps = [];
+// Whether the phone's page finds its code still good.
+function live(c) {
+  var ok = null;
+  search.link({ c: c, check: true }, function (r) { ok = r.ok; });
+  return ok;
+}
+
 function step(name, fn) { steps.push([name, fn]); }
 
 step('without a TMDB key, only the library is searched', function (done) {
@@ -274,9 +281,9 @@ step('the code shown is kept while asked for or used, and lapses ten minutes aft
   clock += 9 * 60000;
   assert.strictEqual(search.pair('http://tv:8080').url, url, 'asked again, the same code');
   clock += 9 * 60000;
-  assert.ok(search.codeValid(code));
+  assert.ok(live(code));
   clock += 10 * 60000 + 1;
-  assert.strictEqual(search.codeValid(code), false, 'left alone, it lapses');
+  assert.strictEqual(live(code), false, 'left alone, it lapses');
   assert.notStrictEqual(search.pair('http://tv:8080').url, url);
   done();
 });

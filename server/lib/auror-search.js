@@ -22,17 +22,12 @@
  *
  * Strict ES5: runs on node 0.12.
  */
-var fs = require('fs');
-var path = require('path');
-var crypto = require('crypto');
-var util = require('./util');
 var msg = require('./say').msg;
 
 var API = 'https://api.themoviedb.org/3';
 var IMAGES = 'https://image.tmdb.org/t/p/';
 var REGION = 'IT';
 var LANGUAGE = 'it-IT';
-var CONFIG_FILE = 'tmdb.json';
 // The titles asked about in full, each one more request.
 var TITLES = 8;
 var DETAIL_TTL_MS = 6 * 3600000;
@@ -41,6 +36,7 @@ var DETAIL_MAX = 300;
 var QUERY_TTL_MS = 30 * 60000;
 var QUERY_MAX = 50;
 var CODE_TTL_MS = 10 * 60000;
+var TMDB_KEY = /^[0-9a-f]{32}$/i;
 var JELLYFIN_APP = /jellyfin/i;
 // A search answers by then with what has arrived: the view gives up at 12 s,
 // and one curl alone may take 10 s and be tried again on the other family.
@@ -73,7 +69,10 @@ var ALIASES = [
   [/^plex/, 'plex']
 ];
 
-var stateDir = '/var/lib/tvweb';
+// What is linked: { key }.
+var linked = require('./auror-link').create({ file: 'tmdb.json', page: '/tmdb', codeMs: CODE_TTL_MS, read: function (raw) {
+  return typeof raw.key === 'string' && TMDB_KEY.test(raw.key) ? { key: raw.key } : null;
+} });
 var nowMs = Date.now;
 var getJson = null;
 var jellyfin = null;
@@ -82,10 +81,8 @@ var launchFn = null;
 /** @type {function(string): void} */
 var openedFn = function () {};
 var enabledFn = function () { return true; };
-var cfg = null;
 var details = {};
 var queries = {};
-var codes = {};
 // What the last search offered: only those can be opened.
 var listed = {};
 var generation = 0;
@@ -98,7 +95,7 @@ var overtake = null;
 
 function init(opts) {
   opts = opts || {};
-  stateDir = opts.stateDir || stateDir;
+  linked.init(opts.stateDir, opts.now);
   nowMs = opts.now || Date.now;
   getJson = opts.getJson || require('./fetch').getJson;
   jellyfin = opts.jellyfin || null;
@@ -108,10 +105,8 @@ function init(opts) {
   if (opts.enabled) enabledFn = opts.enabled;
   deadlineMs = opts.deadlineMs || DEADLINE_MS;
   overtake = null;
-  cfg = null;
   details = {};
   queries = {};
-  codes = {};
   listed = {};
 }
 
@@ -124,20 +119,6 @@ function keep(map, key, value, max) {
   }
   map[key] = { at: nowMs(), value: value };
 }
-
-function file() { return path.join(stateDir, CONFIG_FILE); }
-
-function config() {
-  if (cfg) return cfg.key ? cfg : null;
-  cfg = {};
-  try {
-    var raw = JSON.parse(fs.readFileSync(file(), 'utf8'));
-    if (raw && typeof raw.key === 'string' && /^[0-9a-f]{32}$/i.test(raw.key)) cfg = { key: raw.key };
-  } catch (e) {}
-  return cfg.key ? cfg : null;
-}
-
-function isArray(v) { return Object.prototype.toString.call(v) === '[object Array]'; }
 
 // Accented Latin letters as their plain ones, so "Amélie" and "Amelie" are one title.
 var ACCENTED = '\u00e0\u00e1\u00e2\u00e3\u00e4\u00e5\u00e7\u00e8\u00e9\u00ea\u00eb\u00ec\u00ed\u00ee\u00ef\u00f1' +
@@ -221,7 +202,7 @@ function detail(c, kind, id, cb) {
 
 function names(list) {
   var seen = {}, out = [];
-  (isArray(list) ? list : []).forEach(function (p) {
+  (Array.isArray(list) ? list : []).forEach(function (p) {
     var n = p && String(p.provider_name || ''), k = serviceKey(n);
     if (n && !seen[k]) { seen[k] = true; out.push({ key: k, name: n }); }
   });
@@ -244,13 +225,13 @@ function fromTmdb(d, kind, apps) {
   var streamed = {};
   stream.forEach(function (s) { streamed[s.key] = true; });
   var paid = function (list) { return names(list).filter(function (s) { return !streamed[s.key]; }).map(function (s) { return s.name; }); };
-  var runtime = kind === 'movie' ? d.runtime : isArray(d.episode_run_time) ? d.episode_run_time[0] : null;
+  var runtime = kind === 'movie' ? d.runtime : Array.isArray(d.episode_run_time) ? d.episode_run_time[0] : null;
   var picture = d.backdrop_path ? IMAGES + 'w780' + d.backdrop_path : d.poster_path ? IMAGES + 'w342' + d.poster_path : null;
   return {
     tmdb: d.id, title: String(d.title || d.name || ''), original: String(d.original_title || d.original_name || ''),
     kind: kind === 'movie' ? 'film' : 'series', year: yearOf(d.release_date || d.first_air_date),
     minutes: typeof runtime === 'number' && runtime > 0 ? runtime : null,
-    genre: (isArray(d.genres) ? d.genres : []).map(function (g) { return g && g.name; }).filter(Boolean).slice(0, 3).join(', ') || null,
+    genre: (Array.isArray(d.genres) ? d.genres : []).map(function (g) { return g && g.name; }).filter(Boolean).slice(0, 3).join(', ') || null,
     rating: null, poster: picture, apps: onApps, also: also, rent: paid(where.rent), buy: paid(where.buy)
   };
 }
@@ -258,21 +239,24 @@ function fromTmdb(d, kind, apps) {
 /*
  * cb(titles): null without a key, false with { refused } when TMDB failed.
  * sofar is filled title by title, for an answer the deadline cuts short.
+ * wanted() turns false when the search is answered: the titles are asked about
+ * with a curl each, not to be started for nobody.
  */
-function tmdbFind(query, apps, cb, sofar) {
-  var c = config();
+function tmdbFind(query, apps, cb, sofar, wanted) {
+  var c = linked.details();
   if (!c) return cb(null);
   var asked = squash(query), hit = queries[asked];
   if (hit && nowMs() - hit.at < QUERY_TTL_MS) return found(null, hit.value, 0);
   tmdb(c, '/search/multi?language=' + LANGUAGE + '&region=' + REGION + '&include_adult=false&query=' + encodeURIComponent(query), found);
   function found(err, body, status) {
     if (err) return cb(false, { refused: status === 401 });
-    if (!body || !isArray(body.results)) return cb([]);
+    if (!body || !Array.isArray(body.results)) return cb([]);
     if (!hit) keep(queries, asked, body, QUERY_MAX);
-    var wanted = body.results.filter(function (r) { return r && (r.media_type === 'movie' || r.media_type === 'tv') && r.id; }).slice(0, TITLES);
-    var left = wanted.length;
+    if (!wanted()) return;
+    var titles = body.results.filter(function (r) { return r && (r.media_type === 'movie' || r.media_type === 'tv') && r.id; }).slice(0, TITLES);
+    var left = titles.length;
     if (!left) return cb([]);
-    wanted.forEach(function (r, i) {
+    titles.forEach(function (r, i) {
       detail(c, r.media_type, r.id, function (d) {
         sofar[i] = d ? fromTmdb(d, r.media_type, apps) : null;
         if (--left === 0) cb(sofar.filter(Boolean));
@@ -327,8 +311,10 @@ function find(query, cb) {
     cb(r);
   }
   appsFn(function (list) {
+    // Overtaken while the TV listed its apps: nothing is asked for it.
+    if (answered) return;
     apps = list || [];
-    tmdbFind(query, appsByService(apps), function (r, failure) { got.tmdb = r; got.failure = failure || null; done(false); }, sofar);
+    tmdbFind(query, appsByService(apps), function (r, failure) { got.tmdb = r; got.failure = failure || null; done(false); }, sofar, function () { return !answered; });
     jellyfinFind(query, function (r) { got.jellyfin = r; done(false); });
   });
   function done(late) {
@@ -359,7 +345,7 @@ function find(query, cb) {
     var out = own.concat(watchable, rest.filter(function (h) { return h.rent.length || h.buy.length; }));
     var elsewhere = rest.filter(function (h) { return !h.rent.length && !h.buy.length; }).length;
     listed = {};
-    answer({ ok: true, query: query, elsewhere: elsewhere, tmdb: !!config(), jellyfin: library !== null,
+    answer({ ok: true, query: query, elsewhere: elsewhere, tmdb: !!linked.details(), jellyfin: library !== null,
       jellyfinLinked: library !== null || jellyfinLinked(), tmdbFailed: got.tmdb === false,
       tmdbRefused: !!(got.failure && got.failure.refused), partial: late,
       results: out.map(function (h, i) {
@@ -386,51 +372,25 @@ function open(body, cb) {
 
 function blocked() { return null; }
 
-function status() { return { ok: true, configured: !!config() }; }
-
-function pair(origin) {
-  if (!origin) return { ok: false, error: msg('srv.home.jfNoNetwork', 'the TV has no address a phone can reach') };
-  var now = nowMs();
-  for (var k in codes) if (codes[k] < now) delete codes[k];
-  // The one shown is kept as the settings ask again, so the QR code stays put.
-  for (var c in codes) {
-    codes[c] = now + CODE_TTL_MS;
-    return { ok: true, url: origin + '/tmdb?c=' + c, expiresIn: CODE_TTL_MS };
-  }
-  var code = crypto.randomBytes(8).toString('hex');
-  codes[code] = now + CODE_TTL_MS;
-  return { ok: true, url: origin + '/tmdb?c=' + code, expiresIn: CODE_TTL_MS };
-}
-
-// A code in use on the phone stays good for another ten minutes.
-function codeValid(code) {
-  if (typeof code !== 'string' || !codes.hasOwnProperty(code) || codes[code] < nowMs()) return false;
-  codes[code] = nowMs() + CODE_TTL_MS;
-  return true;
-}
+function status() { return { ok: true, configured: !!linked.details() }; }
 
 /*
  * From the phone: { c, key }, or { c, check: true } as its page opens. The
  * key is tried with TMDB before it is kept.
  */
 function link(body, cb) {
-  if (!body || !codeValid(body.c)) return cb({ ok: false, expired: true, error: msg('srv.home.tmdbExpired', 'This code has expired. Open Search in the TV\'s Home settings for a new one.') });
+  if (!linked.codeValid(body.c)) return cb({ ok: false, expired: true, error: msg('srv.home.tmdbExpired', 'This code has expired. Open Search in the TV\'s Home settings for a new one.') });
   if (body.check === true) return cb({ ok: true, valid: true });
   var key = String(body.key || '').trim();
-  if (!/^[0-9a-f]{32}$/i.test(key)) return cb({ ok: false, error: msg('srv.home.tmdbKey', 'A TMDB API key is 32 letters and digits, from themoviedb.org, Settings, API') });
+  if (!TMDB_KEY.test(key)) return cb({ ok: false, error: msg('srv.home.tmdbKey', 'A TMDB API key is 32 letters and digits, from themoviedb.org, Settings, API') });
   tmdb({ key: key }, '/configuration', function (err, conf, status) {
     // Not lib/fetch's own words, which name the address with the key in it.
     if (err && status === 401) return cb({ ok: false, error: msg('srv.home.tmdbNotAccepted', 'TMDB did not accept the key. It needs the API key, not the read access token.') });
     if (err && /** @type {any} */ (err).offline) return cb({ ok: false, error: err.message });
     if (err) return cb({ ok: false, error: msg('srv.home.tmdbNoAnswer', 'TMDB did not answer. Try again in a few minutes.') });
     if (!conf || !conf.images) return cb({ ok: false, error: msg('srv.home.tmdbBad', 'TMDB did not take the key') });
-    try {
-      util.writeJsonAtomic(file(), { key: key }, 384);
-    } catch (e) {
-      return cb({ ok: false, error: msg('srv.home.tmdbSaveFailed', 'could not save the TMDB key') });
-    }
-    delete codes[body.c];
-    cfg = null;
+    if (!linked.keep({ key: key })) return cb({ ok: false, error: msg('srv.home.tmdbSaveFailed', 'could not save the TMDB key') });
+    linked.codeUsed();
     details = {};
     queries = {};
     console.log('home: TMDB linked from a phone');
@@ -439,8 +399,7 @@ function link(body, cb) {
 }
 
 function forget(cb) {
-  util.unlinkQuiet(file());
-  cfg = null;
+  linked.forget();
   details = {};
   queries = {};
   cb({ ok: true, configured: false });
@@ -452,8 +411,7 @@ module.exports = {
   open: open,
   blocked: blocked,
   status: status,
-  pair: pair,
-  codeValid: codeValid,
+  pair: linked.pair,
   link: link,
   forget: forget
 };

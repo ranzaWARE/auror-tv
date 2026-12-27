@@ -64,7 +64,6 @@ var search = {
   blocked: function () { return searchFrom().blocked(); },
   status: aurorSearch.status,
   pair: aurorSearch.pair,
-  codeValid: aurorSearch.codeValid,
   link: aurorSearch.link,
   forget: aurorSearch.forget,
   // Glasshouse's Jellyfin servers, for LG's search when it is chosen.

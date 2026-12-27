@@ -72,9 +72,11 @@ function answers(name) {
 routes.init({ config: config, home: {
   enabled: function () { return true; },
   immich: { thumb: answers('thumb'), video: answers('video'), album: answers('album'), albums: answers('albums'),
-    memories: answers('memories'), saverPhotos: answers('saverPhotos'), setSaverAlbum: answers('setSaverAlbum') },
+    memories: answers('memories'), saverPhotos: answers('saverPhotos'), setSaverAlbum: answers('setSaverAlbum'),
+    pair: function () { reached.push('immich pair'); return { ok: true }; }, forget: answers('immich forget') },
   jellyfin: { shelf: answers('shelf'), image: answers('image') },
-  gallery: { file: function () { reached.push('photo'); return null; } }
+  gallery: { file: function () { reached.push('photo'); return null; },
+    pair: function () { reached.push('gallery pair'); return { ok: true }; } }
 } });
 
 function setConfig(token, allowControl) {
@@ -231,6 +233,40 @@ row('immich/albums and choosing the saver\'s album from the network', function (
 });
 done('Immich, Jellyfin and photo routes answer only the TV, token or not; the album list and chooser stay open');
 
+// ---- AUROR's other routes: the network too, but not under a name a page elsewhere can point at the TV
+var UNDER_NAME = [['/api/home/immich/albums', 'albums', 'GET'], ['/api/home/immich/pair', 'immich pair', 'POST'],
+  ['/api/home/gallery/pair', 'gallery pair', 'POST'], ['/api/home/immich/forget', 'immich forget', 'POST']];
+function tryName(route, host, auth) {
+  reached = [];
+  var r = request({ url: route[0], method: route[2], from: LAN, host: host, auth: auth, origin: route[2] === 'POST' ? 'http://' + host : '' });
+  return { code: r.statusCode, error: r.json && r.json.error, reached: reached.slice() };
+}
+UNDER_NAME.forEach(function (route) {
+  row(route[0] + ' by address or a name of the home network', function () {
+    ['192.168.8.2:8080', '[fd00::2]:8080', 'lgtv:8080', 'lgtv.local:8080', 'tv.lan', 'tv.home.arpa.:8080'].forEach(function (host) {
+      assert.deepEqual(tryName(route, host).reached, [route[1]], host);
+    });
+  });
+  row(route[0] + ' under a rebinding name', function () {
+    ['evil.example:8080', 'evil.example', 'local.evil.example:8080', 'evil.example.:8080', '.:8080'].forEach(function (host) {
+      var r = tryName(route, host);
+      assert.strictEqual(r.code, 403, host);
+      assert.ok(/apps\.hosts/.test(r.error), host);
+      assert.deepEqual(r.reached, [], host);
+    });
+  });
+});
+config.apps = { hosts: ['tv.example.org'] };
+row('a name in apps.hosts', function () {
+  assert.deepEqual(tryName(UNDER_NAME[0], 'tv.example.org:8080').reached, ['albums']);
+});
+delete config.apps;
+setConfig('secret', true);
+row('any name, with the token', function () {
+  assert.deepEqual(tryName(UNDER_NAME[1], 'tv.example.org:8080', 'Bearer secret').reached, ['immich pair']);
+});
+done('linking, unlinking and the album list answer the home network, not a rebinding name without the token');
+
 // ---- The SSH switch: the TV's own pages, or the network with the token
 setConfig('', true);
 row('SSH from the network, no token set', function () {
@@ -287,9 +323,7 @@ row('SSH from the network with a wrong token', function () {
   assert.ok(!flagSet(), 'no flag file');
 });
 row('SSH from a rebinding page, token set, not given', function () {
-  var st = request({ url: '/api/home/ssh', from: '127.0.0.1', host: 'evil.example:8080' });
-  assert.strictEqual(st.json.writable, false);
-  assert.ok(!('passwordNow' in st.json), 'password fields trimmed');
+  assert.strictEqual(request({ url: '/api/home/ssh', from: '127.0.0.1', host: 'evil.example:8080' }).statusCode, 403);
   var r = request({ url: '/api/home/ssh', method: 'POST', from: '127.0.0.1', host: 'evil.example:8080',
     origin: 'http://evil.example:8080', body: { on: true } });
   assert.strictEqual(r.statusCode, 403);

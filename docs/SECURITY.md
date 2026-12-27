@@ -49,6 +49,17 @@ it before exposing it more widely.
   does. Immich's list of albums stays open for the dashboard's album chooser:
   names, counts and dates, and no picture. Search, when it is on, still asks
   Jellyfin for what a device on the network types, and returns the titles.
+- **AUROR's routes check the Host header.** Those under `/api/home` that AUROR
+  adds, linking and unlinking accounts among them, answer under an IP address,
+  `localhost`, a name in `apps.hosts`, or one only a home network has (no dot,
+  or ending in `.local`, `.lan`, `.home`, `.internal` or `.home.arpa`). Under
+  any other name they need the token, so a page on another site that resolves to
+  the TV's address (DNS rebinding) cannot reach them.
+- **Without a token, any device on the network can start linking an account.**
+  It is given the code in the TV's QR code, so it can link Immich, Jellyfin,
+  TMDB or Home Assistant to another server, read the names of the Home
+  Assistant entities, and see and change the photos behind Home. The keys
+  already on the TV are never sent back. A `token` closes this.
 - Remember the wider context: rooted webOS exposes an **unauthenticated root
   telnet on port 23**. That is a far bigger exposure than this server, and it
   is worth closing off if you have not already.

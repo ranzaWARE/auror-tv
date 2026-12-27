@@ -32,6 +32,13 @@ var server = http.createServer(function (req, res) {
   res.writeHead(404); res.end();
 });
 
+// Whether the phone's page finds its code still good.
+function live(c) {
+  var ok = null;
+  jf.link({ c: c, check: true }, function (r) { ok = r.ok; });
+  return ok;
+}
+
 var steps = [], current = 0;
 function step(name, fn) { steps.push({ name: name, fn: fn }); }
 function next() {
@@ -47,7 +54,7 @@ step('a code is needed, and lasts ten minutes', function (done) {
   var p = jf.pair('http://192.168.1.50:8080');
   assert.ok(p.ok);
   code = /c=([0-9a-f]{16})$/.exec(p.url)[1];
-  assert.ok(jf.codeValid(code));
+  assert.ok(live(code));
   jf.link({ c: 'feedfeedfeedfeed', server: base, key: KEY }, function (r) {
     assert.strictEqual(r.expired, true);
     jf.link({ c: code, check: true }, function (r2) {
@@ -62,11 +69,11 @@ step('the code shown is kept while asked for or used, and lapses ten minutes aft
   clock += 9 * 60000;
   assert.strictEqual(jf.pair('http://192.168.1.50:8080').url, url, 'asked again, the same code, so the QR code stays put');
   clock += 9 * 60000;
-  assert.ok(jf.codeValid(code), 'still good 18 minutes in');
+  assert.ok(live(code), 'still good 18 minutes in');
   clock += 9 * 60000;
-  assert.ok(jf.codeValid(code), 'used, it is good for another ten');
+  assert.ok(live(code), 'used, it is good for another ten');
   clock += 10 * 60000 + 1;
-  assert.strictEqual(jf.codeValid(code), false, 'left alone, it lapses');
+  assert.strictEqual(live(code), false, 'left alone, it lapses');
   var fresh = jf.pair('http://192.168.1.50:8080').url;
   assert.notStrictEqual(fresh, url);
   code = /c=([0-9a-f]{16})$/.exec(fresh)[1];
@@ -94,7 +101,7 @@ step('with two users the phone is asked which, then it is linked and the code is
     jf.link({ c: code, server: base.replace('http://', ''), key: KEY, user: 'u1' }, function (r2) {
       assert.strictEqual(r2.ok, true);
       assert.strictEqual(r2.user, 'Marco');
-      assert.strictEqual(jf.codeValid(code), false, 'a code links once');
+      assert.strictEqual(live(code), false, 'a code links once');
       var st = jf.status();
       assert.strictEqual(st.configured, true);
       assert.strictEqual(st.user, 'Marco');

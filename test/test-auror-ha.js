@@ -171,6 +171,16 @@ step('acting: the services each kind has, on chosen entities only', function (do
   });
 });
 
+step('an action that is only a name every object has is refused', function (done) {
+  var names = ['constructor', '__proto__', 'toString'], left = names.length;
+  names.forEach(function (name) {
+    ha.act({ id: 'light.desk', action: name }, function (r) {
+      assert.strictEqual(r.ok, false, name);
+      if (--left === 0) done();
+    });
+  });
+});
+
 step('heating: a temperature in range, a mode it has', function (done) {
   ha.act({ id: 'climate.living', action: 'temperature', value: 22.25 }, function (r) {
     assert.ok(r.ok, r.error);
@@ -206,6 +216,15 @@ step('Home Assistant\'s own dashboard opens in the TV\'s browser', function (don
   ha.openDashboard(function (r) {
     assert.ok(r.ok);
     assert.deepEqual(launched, [server + '/']);
+    done();
+  });
+});
+
+step('an address that cannot be one is refused, and the server goes on', function (done) {
+  var code = codeOf(ha.pair('http://tv:8080'));
+  ha.link({ c: code, server: 'http://127.0.0.1:99999', token: TOKEN }, function (r) {
+    assert.strictEqual(r.ok, false);
+    assert.ok(/not valid/.test(r.error), r.error);
     done();
   });
 });

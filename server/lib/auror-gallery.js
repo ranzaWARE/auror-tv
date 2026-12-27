@@ -41,7 +41,7 @@ var ID = /^[0-9a-z]{6,12}-[0-9a-f]{4}$/;
 var dir = '/var/lib/tvweb/auror-photos';
 var settingsFile = '/var/lib/tvweb/auror-photos.json';
 var nowMs = Date.now;
-var codes = {};
+var link = require('./auror-link').create({ page: '/photos', codeMs: CODE_IDLE_MS });
 var uploading = false;
 var saved = null;
 // Whether a moving background is on in Glasshouse Home, which hides any photo.
@@ -58,7 +58,7 @@ function init(opts) {
   settingsFile = path.join(opts.stateDir, 'auror-photos.json');
   nowMs = opts.now || Date.now;
   movingFn = opts.moving || function () { return false; };
-  codes = {};
+  link.init(opts.stateDir, opts.now);
   uploading = false;
   saved = null;
 }
@@ -204,29 +204,6 @@ function setSettings(body) {
   return status();
 }
 
-// ------------------------------------------------------------- the phone's code
-
-function pair(origin) {
-  if (!origin) return { ok: false, error: msg('srv.home.jfNoNetwork', 'the TV has no address a phone can reach') };
-  var now = nowMs();
-  for (var k in codes) if (codes[k] < now) delete codes[k];
-  // The one shown keeps going while the settings are open, so the QR code stays put.
-  for (var c in codes) {
-    codes[c] = now + CODE_IDLE_MS;
-    return { ok: true, url: origin + '/photos?c=' + c };
-  }
-  var code = crypto.randomBytes(8).toString('hex');
-  codes[code] = now + CODE_IDLE_MS;
-  return { ok: true, url: origin + '/photos?c=' + code };
-}
-
-// A code in use stays good for another half hour.
-function codeValid(code) {
-  if (typeof code !== 'string' || !codes.hasOwnProperty(code) || codes[code] < nowMs()) return false;
-  codes[code] = nowMs() + CODE_IDLE_MS;
-  return true;
-}
-
 // ------------------------------------------------------------- uploads
 
 function newId() {
@@ -325,8 +302,8 @@ module.exports = {
   file: file,
   status: status,
   setSettings: setSettings,
-  pair: pair,
-  codeValid: codeValid,
+  pair: link.pair,
+  codeValid: link.codeValid,
   upload: upload,
   remove: remove,
   EVERY: EVERY

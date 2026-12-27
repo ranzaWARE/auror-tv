@@ -3765,6 +3765,7 @@
  "srv.audio.override.setup": {"text": "Scegli l’uscita HDMI ARC, attiva eARC e seleziona Pass Through prima di attivare la forzatura.", "from": "Choose HDMI ARC output, enable eARC and select Pass Through before enabling the override."},
  "srv.audio.override.unverified": {"text": "L’helper DTS installato non corrisponde al pacchetto fissato e verificato.", "from": "The installed DTS helper does not match the pinned, checked package."},
  "srv.auror.haTvOnly": {"text": "Il pannello di Home Assistant risponde solo alla TV stessa.", "from": "Home Assistant's panel answers only the TV itself."},
+ "srv.auror.hostRefused": {"text": "AUROR non risponde a questo indirizzo: usa l'indirizzo IP della TV, oppure aggiungi il nome ad apps.hosts in config.json.", "from": "AUROR does not answer under this address: use the TV's IP address, or add the name to apps.hosts in config.json."},
  "srv.auror.photoBad": {"text": "La foto non è arrivata intera: riprova.", "from": "The photo did not arrive whole: try it again."},
  "srv.auror.photoBusy": {"text": "Si sta già aggiungendo un’altra foto: attendi che finisca.", "from": "Another photo is being added: wait for it to finish."},
  "srv.auror.photoExpired": {"text": "Questo link è scaduto. Apri Sfondi nelle impostazioni della Home sulla TV per averne uno nuovo.", "from": "This link has expired. Open Backgrounds in the TV's Home settings for a new one."},
