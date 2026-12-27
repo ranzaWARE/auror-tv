@@ -1288,6 +1288,7 @@
  "home.ha.modeHeat": {"text": "Riscalda", "from": "Heat"},
  "home.ha.modeHeatCool": {"text": "Caldo e freddo", "from": "Heat and cool"},
  "home.ha.modeOff": {"text": "Spento", "from": "Off"},
+ "home.ha.camFailed": {"text": "La telecamera non ha risposto", "from": "The camera did not answer"},
  "home.ha.notDone": {"text": "Home Assistant non ha eseguito il comando", "from": "Home Assistant did not do it"},
  "home.ha.now": {"text": "Ora {t}", "from": "Now {t}"},
  "home.ha.off": {"text": "Spento", "from": "Off"},
