@@ -68,7 +68,9 @@ CONVERTED = {
 
 # Scripts a page adds itself once it needs them, or shares with another page,
 # which call its t() too.
-LOADED = {'dashboard.html': ['dashboard-iptv.js', 'iptv-finder.js'], 'home.html': ['home-iptv-ui.js', 'iptv-finder.js', 'ha-card.js'], 'habar.html': ['ha-card.js']}
+LOADED = {'dashboard.html': ['dashboard-iptv.js', 'iptv-finder.js'], 'home.html': ['home-iptv-ui.js', 'iptv-finder.js', 'ha-card.js'], 'habar.html': ['ha-card.js'],
+          'jellyfin-phone.html': ['auror-phone.js'], 'search-phone.html': ['auror-phone.js'], 'gallery-phone.html': ['auror-phone.js'],
+          'immich-phone.html': ['auror-phone.js'], 'ha-phone.html': ['auror-phone.js']}
 
 KEY_RE = re.compile(r'^[a-z][a-zA-Z0-9]*(\.[a-zA-Z0-9]+)*$')
 TEXT_ATTRS = ('title', 'aria-label', 'placeholder')

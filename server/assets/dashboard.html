@@ -1718,7 +1718,10 @@ function homeSearchRow(d) {
                : t('tv.home.searchBlockedLevel', 'The ad blocker’s Everything setting blocks {host}, which LG’s search needs. Set Blocking to Ads & telemetry or off in Privacy to use search.', { host: blocked.host }) };
   }
   var r = homeSwitchRow(d, 'search', t('home.search', 'Search'), searchAbout, 'homeSearch', searchOn);
-  r.warn = t('home.searchPrivacy', 'What is typed goes to TMDB, to find films and series and where they are to watch in Italy, and to the Jellyfin server linked. Switched off, the magnifier goes and nothing typed leaves the TV.');
+  // As Home's settings have it: AUROR's search or LG's.
+  r.warn = d.layout.look && d.layout.look.searchFrom === 'lg'
+    ? t('home.searchPrivacyLg', 'What is typed is sent to LG’s search, as with LG’s own Search, and to the Jellyfin servers saved for it, and to nowhere else. Switched off, the search mark goes and nothing typed leaves the TV.')
+    : t('home.searchPrivacy', 'What is typed goes to TMDB, to find films and series and where they are to watch in Italy, and to the Jellyfin server linked. Switched off, the magnifier goes and nothing typed leaves the TV.');
   return r;
 }
 

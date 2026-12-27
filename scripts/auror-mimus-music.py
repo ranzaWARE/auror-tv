@@ -120,10 +120,10 @@ class Picture:
     def __init__(self):
         self.c = {}
 
-    def put(self, cells, colour, gap=False, keep=()):
+    def put(self, cells, colour, gap=False):
         cells = set(cells)
         if gap:
-            self.cut(outline(cells) - set(keep))
+            self.cut(outline(cells))
         for p in cells:
             self.c[p] = colour(p) if callable(colour) else colour
 
@@ -190,8 +190,6 @@ LEGS = {
     'crouch': L((31, 27), (26, 31), (29, 34), (26, 27), (21, 31), (24, 34)),
     'stepL':  L((30, 25), (30, 30), (32, 34), (23, 26), (21, 31), (23, 34)),
     'stepR':  L((29, 26), (26, 31), (28, 34), (25, 25), (25, 30), (27, 34)),
-    'liftL':  L((31, 24), (28, 28), (31, 30), (24, 26), (21, 31), (23, 34), tn=1),
-    'liftR':  L((29, 26), (26, 31), (28, 34), (26, 24), (23, 28), (26, 30), tf=1),
     'w0':     L((30, 25), (30, 30), (32, 34), (19, 26), (15, 30), (17, 34)),
     'w1':     L((30, 25), (26, 29), (29, 32), (23, 26), (20, 31), (22, 34), tn=1),
     'w2':     L((26, 26), (21, 30), (23, 34), (25, 25), (26, 30), (28, 34)),
@@ -241,7 +239,6 @@ EYES = {   # (pupil, holes) in a box of 3 by 3 inside his skull, so its outline 
     'dot':    ({(1, 1)}, {(1, 0), (0, 1), (2, 1), (1, 2)}),
     'happy':  (set(), {(0, 1), (1, 0), (2, 1)}),
     'closed': (set(), {(0, 1), (1, 2), (2, 1)}),
-    'wide':   ({(1, 1)}, {(0, 0), (1, 0), (2, 0), (0, 1), (2, 1), (0, 2), (1, 2), (2, 2)}),
 }
 
 
@@ -663,11 +660,11 @@ def scene_boombox(season, ink):
 BATON = [(52, 6), (52, 18), (48, 15), (45, 13), (51, 15), (59, 13), (55, 8), (52, 4)]
 
 
-def conduct(p, i, ink, ox=0, oy=0, eye=None):
+def conduct(p, i, ink, ox=0, oy=0):
     tip = BATON[i % 8]
     hand = (44 + (tip[0] - 52) // 3, 15 + (tip[1] - 10) // 3)
     beat = i % 2 == 1
-    m = mimus(eye or ('closed' if beat else 'happy'), False, bob=1 if beat else 0, legs='stand',
+    m = mimus('closed' if beat else 'happy', False, bob=1 if beat else 0, legs='stand',
               near=reach(hand, (41, 19)), far='rest', head_dy=1 if beat and i % 8 == 1 else 0)
     p.put({(x + ox, y + oy) for x, y in m}, ink)
     p.put({(x + ox, y + oy) for x, y in line(hand, tip)}, INK, gap=True)
@@ -859,10 +856,10 @@ def main():
         box = bounds([p for ps in every.values() for p in ps])
         for s, ps in every.items():
             save(ps, os.path.join(out, 'mimus-%s%s-dark.gif' % (name, suffix(s))), SAVER_CELL, box, BEAT)
-    for name, draw, cell, ms, themes in (('sleep', sprite_sleep, SAVER_CELL, 700, {'': ('dark', 'light')}),
-                                         ('run', sprite_run, HOME_CELL, 100, None)):
-        every = {(s, t): draw(s, INK if t == 'dark' else INK_LIGHT) for s in seasons for t in ('dark', 'light')
-                 if t == 'dark' or themes is None or s in themes}
+    # Asleep he is on the saver's black alone; running, on Home too, light or dark.
+    for name, draw, cell, ms, themes in (('sleep', sprite_sleep, SAVER_CELL, 700, ('dark',)),
+                                         ('run', sprite_run, HOME_CELL, 100, ('dark', 'light'))):
+        every = {(s, t): draw(s, INK if t == 'dark' else INK_LIGHT) for s in seasons for t in themes}
         box = bounds([p for ps in every.values() for p in ps])
         for (s, t), ps in every.items():
             save(ps, os.path.join(out, 'mimus-%s%s-%s.gif' % (name, suffix(s), t)), cell, box, ms)

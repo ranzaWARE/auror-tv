@@ -479,8 +479,6 @@ function createTracker(observer) {
     // The decimated samples so far, the clock the beat's position is on.
     samples: function () { return sampleCount + hopCount; },
     silent: function () { return silent; },
-    // Whether a tempo is published: estimate() without making one.
-    published: function () { return !silent && !!(published || provisional) && !!latest; },
     /**
      * The published tempo and the latest beat heard, or null. A provisional
      * tempo says so, and gives way to the settled one.

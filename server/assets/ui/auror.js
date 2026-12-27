@@ -2,7 +2,8 @@
 // change, from a browser. The pages for photos and for linking Immich and Home Assistant are the
 // phone's own, opened in a new tab with a code from the server.
 
-const aurorState = { net: null, sleep: null, ssh: null, gallery: null, albums: null, wake: null, wakeSent: false, busy: '' };
+// albums is null until Immich has given them; busy has the switches waiting for the TV, by name.
+const aurorState = { net: null, sleep: null, ssh: null, gallery: null, albums: null, wake: null, wakeSent: false, busy: {} };
 // What LG's own sleep timer takes.
 const AUROR_SLEEP_STEPS = [0, 10, 30, 60, 90, 120];
 
@@ -17,12 +18,37 @@ async function loadAuror() {
     aurorGet('/api/home/wake')
   ]);
   Object.assign(aurorState, { net, sleep, ssh, gallery, wake });
-  const im = homeCat && homeCat.immich;
-  if (im && im.configured && !aurorState.albums) {
-    const r = await aurorGet('/api/home/immich/albums');
-    aurorState.albums = r ? r.albums : [];
-  }
   renderAuror();
+  // Apart, as Immich can be slow to answer or off.
+  const im = homeCat && homeCat.immich;
+  if (!im || !im.configured) return;
+  const r = await aurorGet('/api/home/immich/albums');
+  if (!r) return;
+  aurorState.albums = r.albums;
+  renderAuror();
+}
+
+/*
+ * What the TV has, in a field to type in: only while the field still holds
+ * what it was last given, so nothing typed is lost as the tab is drawn again.
+ * saved: the TV took what was typed.
+ */
+function aurorField(id, value, saved) {
+  const el = q(id);
+  if (saved || el.value === (el.dataset.given || '')) el.value = value;
+  el.dataset.given = value;
+}
+
+// A button that says so for a moment once what it saves is saved.
+function aurorSaved(btn) {
+  btn.textContent = t('auror.saved', 'Saved');
+  setTimeout(() => { btn.textContent = t('auror.save', 'Save'); }, 1600);
+}
+
+// Home's Top Shelf shows a service's things unless told not to.
+function aurorShelfOn(which) {
+  const look = (homeLayout && homeLayout.look) || {};
+  return !look.shelf || look.shelf[which] !== false;
 }
 
 function aurorOnOff(id, on, busy, disabled) {
@@ -31,8 +57,7 @@ function aurorOnOff(id, on, busy, disabled) {
 
 function renderAuror() {
   const look = (homeLayout && homeLayout.look) || {};
-  const name = q('auror-name');
-  if (name && document.activeElement !== name) name.value = look.name || '';
+  aurorField('auror-name', look.name || '');
 
   const net = aurorState.net;
   q('auror-net').textContent = !net ? '—'
@@ -71,11 +96,13 @@ function renderAuror() {
   q('auror-saver-row').hidden = !im.configured;
   q('auror-memories-row').hidden = !im.configured;
   if (im.configured) {
-    const album = q('auror-saver-album');
+    const album = q('auror-saver-album'), albums = aurorState.albums || [], chosen = im.saverAlbum || '';
+    // The album chosen stays shown while the list is not in, or no longer has it.
+    const other = !chosen || albums.some(a => a.id === chosen) ? [] : [{ id: chosen, name: aurorState.albums ? t('auror.albumGone', 'An album no longer in Immich') : '…' }];
     album.innerHTML = '<option value="">' + esc(t('auror.library', 'Whole library, at random')) + '</option>' +
-      (aurorState.albums || []).map(a => '<option value="' + esc(a.id) + '">' + esc(a.name) + '</option>').join('');
-    album.value = im.saverAlbum || '';
-    aurorOnOff('auror-memories', !look.shelf || look.shelf.immich !== false);
+      other.concat(albums).map(a => '<option value="' + esc(a.id) + '">' + esc(a.name) + '</option>').join('');
+    album.value = chosen;
+    aurorOnOff('auror-memories', aurorShelfOn('immich'));
   }
 
   const ha = (homeCat && homeCat.ha) || { configured: false };
@@ -89,7 +116,7 @@ function renderAuror() {
     q('auror-ha-chosen').textContent = ha.chosen === null || ha.chosen === undefined
       ? t('auror.haFirstPick', 'A first pick: the heating, lights, covers, scenes, cameras and a few sensors. Choose opens the page with all of them.')
       : t('auror.haChosen', '{n} entities chosen. Choose opens the page with all of them.', { n: ha.chosen });
-    aurorOnOff('auror-ha-shelf', !look.shelf || look.shelf.ha !== false);
+    aurorOnOff('auror-ha-shelf', aurorShelfOn('ha'));
   }
 
   const ssh = aurorState.ssh;
@@ -101,7 +128,7 @@ function renderAuror() {
       (aurorState.net && aurorState.net.ip ? ' · root@' + aurorState.net.ip : '') +
       (ssh.needsToken ? ' · ' + t('auror.sshNeedsToken', 'switching it from here needs a token in config.json')
         : ssh.writable === false ? ' · ' + t('common.controlsOff', 'Controls are disabled in config.json.') : '');
-  aurorOnOff('auror-ssh', !!(ssh && ssh.enabled), aurorState.busy === 'ssh', !!(ssh && ssh.writable === false));
+  aurorOnOff('auror-ssh', !!(ssh && ssh.enabled), aurorState.busy.ssh, !!(ssh && ssh.writable === false));
 
   // AUROR's own automatic installs, which the Server tab's daily check does not switch.
   const up = (homeCat && homeCat.update) || null;
@@ -111,41 +138,51 @@ function renderAuror() {
     up.skipped ? t('auror.autoUpdateSkipped', 'v{version} was rolled back, so it goes in again only by hand; a newer one goes in on its own.', { version: up.skipped }) : '',
     up.error ? t('auror.autoUpdateFailed', 'The last try did not go in: {error}', { error: up.error }) : ''
   ].filter(Boolean).join(' ');
-  aurorOnOff('auror-update', !!(up && up.auto), aurorState.busy === 'update', !up);
+  aurorOnOff('auror-update', !!(up && up.auto), aurorState.busy.update, !up);
 
   const wake = aurorState.wake;
   q('auror-wake-state').textContent = wake && wake.configured
     ? t('auror.wakeSet', 'Opening Steam Link on Glasshouse Home first wakes {mac}. The computer needs Wake-on-LAN on, and a cable to the network.', { mac: wake.mac })
     : t('auror.wakeNone', 'None set. With the computer on, Find takes its MAC from its address; or type the MAC. Opening Steam Link then wakes it first.');
-  const ip = q('auror-wake-ip'), mac = q('auror-wake-mac');
-  if (document.activeElement !== ip) ip.value = (wake && wake.ip) || '';
-  if (document.activeElement !== mac) mac.value = (wake && wake.mac) || '';
+  aurorField('auror-wake-ip', (wake && wake.ip) || '');
+  aurorField('auror-wake-mac', (wake && wake.mac) || '');
   const send = q('auror-wake-send');
   send.textContent = aurorState.wakeSent ? t('auror.wakeSent', 'Sent') : t('auror.wakeSend', 'Wake now');
-  send.disabled = !(wake && wake.configured) || aurorState.busy === 'wake';
+  send.disabled = !(wake && wake.configured) || !!aurorState.busy.wake;
+}
+
+// What a switch sends, shown as under way until the TV has answered, and once at a time.
+async function aurorBusy(which, send) {
+  if (aurorState.busy[which]) return;
+  aurorState.busy[which] = true;
+  renderAuror();
+  try { await send(); } catch (e) { showErr(e.message); }
+  aurorState.busy[which] = false;
+  renderAuror();
 }
 
 async function aurorAutoUpdate() {
   const up = homeCat && homeCat.update;
-  if (!up || aurorState.busy) return;
-  aurorState.busy = 'update';
-  renderAuror();
-  try {
+  if (!up) return;
+  await aurorBusy('update', async () => {
     const r = await homePost('/api/home/autoupdate', { auto: !up.auto });
     if (r.update) homeCat.update = r.update;
-  } catch (e) { showErr(e.message); }
-  aurorState.busy = '';
+  });
+}
+
+// The computer's MAC and address, kept by the TV: both fields then show them as it wrote them.
+async function aurorKeepWake(mac, ip) {
+  const wake = aurorState.wake = await homePost('/api/home/wake', { mac, ip });
+  aurorField('auror-wake-mac', wake.mac || '', true);
+  aurorField('auror-wake-ip', wake.ip || '', true);
   renderAuror();
 }
 
 async function aurorSaveWake() {
-  const btn = q('auror-wake-save');
   try {
-    aurorState.wake = await homePost('/api/home/wake', { mac: q('auror-wake-mac').value.trim(), ip: q('auror-wake-ip').value.trim() });
-    btn.textContent = t('auror.saved', 'Saved');
-    setTimeout(() => { btn.textContent = t('auror.save', 'Save'); }, 1600);
+    await aurorKeepWake(q('auror-wake-mac').value.trim(), q('auror-wake-ip').value.trim());
+    aurorSaved(q('auror-wake-save'));
   } catch (e) { showErr(e.message); }
-  renderAuror();
 }
 
 // The MAC from the TV's ARP table, while the computer is on; kept with the address.
@@ -154,31 +191,24 @@ async function aurorFindWake() {
   btn.disabled = true;
   try {
     const found = await homePost('/api/home/wake/find', { ip: q('auror-wake-ip').value.trim() });
-    aurorState.wake = await homePost('/api/home/wake', { mac: found.mac, ip: found.ip });
+    await aurorKeepWake(found.mac, found.ip);
   } catch (e) { showErr(e.message); }
   btn.disabled = false;
-  renderAuror();
 }
 
 async function aurorSendWake() {
-  aurorState.busy = 'wake';
-  renderAuror();
-  try {
+  await aurorBusy('wake', async () => {
     await homePost('/api/home/wake/send', {});
     aurorState.wakeSent = true;
     setTimeout(() => { aurorState.wakeSent = false; renderAuror(); }, 1600);
-  } catch (e) { showErr(e.message); }
-  aurorState.busy = '';
-  renderAuror();
+  });
 }
 
 async function aurorSaveName() {
-  const btn = q('auror-name-save');
   try {
-    const r = await homePost('/api/home/look', { name: q('auror-name').value });
-    homeLayout = r.layout;
-    btn.textContent = t('auror.saved', 'Saved');
-    setTimeout(() => { btn.textContent = t('auror.save', 'Save'); }, 1600);
+    homeLayout = (await homePost('/api/home/look', { name: q('auror-name').value })).layout;
+    aurorField('auror-name', homeLayout.look.name || '', true);
+    aurorSaved(q('auror-name-save'));
   } catch (e) { showErr(e.message); }
 }
 
@@ -217,13 +247,9 @@ async function aurorSaverAlbum(id) {
   renderAuror();
 }
 
-async function aurorMemories() {
-  const look = (homeLayout && homeLayout.look) || {};
-  const on = !look.shelf || look.shelf.immich !== false;
-  try {
-    const r = await homePost('/api/home/look', { shelf: { immich: !on } });
-    homeLayout = r.layout;
-  } catch (e) { showErr(e.message); }
+// The Top Shelf's switches: immich for its memories, ha for Home Assistant's readings.
+async function aurorShelf(which) {
+  try { homeLayout = (await homePost('/api/home/look', { shelf: { [which]: !aurorShelfOn(which) } })).layout; } catch (e) { showErr(e.message); }
   renderAuror();
 }
 
@@ -237,22 +263,8 @@ async function aurorHa() {
   } catch (e) { showErr(e.message); }
 }
 
-async function aurorHaShelf() {
-  const look = (homeLayout && homeLayout.look) || {};
-  const on = !look.shelf || look.shelf.ha !== false;
-  try {
-    const r = await homePost('/api/home/look', { shelf: { ha: !on } });
-    homeLayout = r.layout;
-  } catch (e) { showErr(e.message); }
-  renderAuror();
-}
-
 async function aurorSsh() {
   const ssh = aurorState.ssh;
-  if (!ssh || ssh.writable === false || aurorState.busy) return;
-  aurorState.busy = 'ssh';
-  renderAuror();
-  try { aurorState.ssh = await homePost('/api/home/ssh', { on: !ssh.enabled }); } catch (e) { showErr(e.message); }
-  aurorState.busy = '';
-  renderAuror();
+  if (!ssh || ssh.writable === false) return;
+  await aurorBusy('ssh', async () => { aurorState.ssh = await homePost('/api/home/ssh', { on: !ssh.enabled }); });
 }

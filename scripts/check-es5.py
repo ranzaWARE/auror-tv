@@ -250,6 +250,9 @@ else:
                 assets / 'hacamera-app' / 'index.html', assets / 'hacamera.html', assets / 'hacamera-live.js', assets / 'hacamera-webrtc.js',
                 assets / 'habar-app' / 'index.html', assets / 'habar.html', assets / 'settingsbar-app' / 'index.html', assets / 'settingsbar.html', assets / 'ha-card.js', assets / 'ha-card.css', assets / 'iptv-app' / 'index.html',
                 assets / 'wakefocus-app' / 'index.html',
+                # AUROR's pages for a phone, which can be an old one.
+                assets / 'auror-phone.js', assets / 'jellyfin-phone.html', assets / 'search-phone.html', assets / 'gallery-phone.html',
+                assets / 'immich-phone.html', assets / 'ha-phone.html',
                 root / 'docs' / 'development' / 'example-launcher.html']
 
 sys.exit(1 if sum(check(t) for t in targets) else 0)

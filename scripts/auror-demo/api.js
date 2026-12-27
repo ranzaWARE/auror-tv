@@ -260,7 +260,7 @@
         return { ok: true, place: 'Casa', version: '2026.10.3', delay: 600 };
       case '/ha/entities':
         var shownIds = haShown().map(function (e) { return e.id; });
-        return { ok: true, place: 'Casa', groups: ['climate', 'power', 'covers', 'scenes', 'sensors', 'cameras'], entities: HA.map(function (e) {
+        return { ok: true, max: 80, entities: HA.map(function (e) {
           return { id: e.id, group: e.group, name: e.name, shown: shownIds.indexOf(e.id) !== -1 };
         }).concat([{ id: 'sensor.umidita_bagno', group: 'sensors', name: 'Umidità bagno', shown: false }, { id: 'switch.irrigazione', group: 'power', name: 'Irrigazione', shown: false }]) };
       case '/ha/choose':
@@ -276,9 +276,6 @@
       case '/api/home/jellyfin/pair': return { ok: true, url: location.href.replace(/[^/]*$/, '') + 'jellyfin.html?c=demo' };
       case '/api/home/jellyfin/forget': jellyfin.linked = false; return { ok: true, configured: false };
       case '/api/stats': return { ok: true, temp: 52.4, load: 11, mem: { total: 3000000, avail: 1290000 }, wifi: { link: 70, level: -58 } };
-      case '/api/home/recents':
-        if (method === 'GET') return { ok: true, apps: [{ id: 'org.jellyfin.webos', title: 'Jellyfin', image: false }, { id: 'youtube.leanback.v4', title: 'YouTube', image: false }] };
-        return { ok: true };
       case '/api/home/look':
         if (method === 'GET') return { ok: true, look: layout.look };
         merge(layout.look, b); version++;

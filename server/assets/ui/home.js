@@ -196,7 +196,6 @@ function renderHomePresets(st, glasshouseOn) {
   const presets = (st && st.layoutPresets) || [];
   // AUROR's view has one layout of its own, so Glasshouse's starting layouts are not offered.
   box.hidden = true;
-  if (!glasshouseOn || !presets.length) return;
   if (box.hidden) return;
   const meta = homePresetMeta();
   const can = homeWritable() && !homeSaving;

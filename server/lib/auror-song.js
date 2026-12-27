@@ -54,11 +54,11 @@ function sessionOf(r) {
 function songOf(r) {
   var meta = r && r.returnValue !== false ? (r.mediaMetaData || r.metaData || r.metadata) : null;
   if (!meta || typeof meta !== 'object') return null;
-  var song = { title: text(meta.title), artist: text(meta.artist), album: text(meta.album) };
+  var song = { title: text(meta.title), artist: text(meta.artist) };
   return song.title ? song : null;
 }
 
-// cb({ title, artist, album } or null), the same answer for four seconds.
+// cb({ title, artist } or null), the same answer for four seconds.
 function read(cb) {
   if (!luna || absent) return cb(null);
   if (cache && nowMs() - cache.at < CACHE_MS) return cb(cache.song);

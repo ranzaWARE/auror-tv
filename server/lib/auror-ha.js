@@ -316,10 +316,18 @@ function entities(code, cb) {
   allStates(function (error, list) {
     if (error) return cb({ ok: false, error: error });
     states(function (now) {
-      var shown = now.ok ? now.entities.map(function (e) { return e.id; }) : [];
-      cb({ ok: true, place: c.place, groups: GROUPS.map(function (g) { return g.id; }),
-        entities: list.map(function (s) { var v = view(s); return { id: v.id, group: v.group, name: v.name, shown: shown.indexOf(v.id) !== -1 }; })
-          .sort(function (x, y) { return x.name < y.name ? -1 : x.name > y.name ? 1 : 0; }) });
+      if (!now.ok) return cb(now);
+      var shown = now.entities.map(function (e) { return e.id; });
+      var listed = {};
+      var out = list.map(function (s) {
+        listed[s.entity_id] = true;
+        var v = view(s);
+        return { id: v.id, group: v.group, name: v.name, shown: shown.indexOf(v.id) !== -1 };
+      });
+      // One chosen that Home Assistant does not list now, as while it starts, stays chosen until taken off.
+      (c.chosen || []).forEach(function (id) { if (!listed[id]) out.push({ id: id, group: groupOf(id), name: id, shown: true }); });
+      out.sort(function (x, y) { return x.name < y.name ? -1 : x.name > y.name ? 1 : 0; });
+      cb({ ok: true, max: MAX_CHOSEN, entities: out });
     });
   });
 }

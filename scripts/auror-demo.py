@@ -18,8 +18,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(ROOT, 'server', 'assets')
 HERE = os.path.join(ROOT, 'scripts', 'auror-demo')
 
-# What the view and the phone page load, beside them as on the TV.
-COPY = ['auror-home.css', 'i18n.js', 'qr.js', 'devicons.js', 'video-order.js', 'auror-photos.js', 'ha-card.js', 'ha-card.css', 'favicon.svg', 'fonts', 'banners', 'i18n',
+# What the view and the phone pages load, beside them as on the TV.
+COPY = ['auror-home.css', 'auror-phone.css', 'auror-phone.js', 'i18n.js', 'qr.js', 'devicons.js', 'video-order.js', 'auror-photos.js', 'ha-card.js', 'ha-card.css', 'favicon.svg', 'fonts', 'banners', 'i18n',
         os.path.join('inputbar-app', 'switcher.css'), os.path.join('inputbar-app', 'switcher.js'), os.path.join('screensavers', 'auror')]
 
 # Made-up shows for the Jellyfin shelf, the search and the posters.
@@ -87,11 +87,12 @@ def main():
             shutil.copytree(src, dest)
         else:
             shutil.copy(src, dest)
-    css = os.path.join(out, 'assets', 'auror-home.css')
-    with open(css, encoding='utf-8') as f:
-        text = f.read().replace('url("/assets/fonts/', 'url("fonts/')
-    with open(css, 'w', encoding='utf-8') as f:
-        f.write(text)
+    for name in ('auror-home.css', 'auror-phone.css'):
+        css = os.path.join(out, 'assets', name)
+        with open(css, encoding='utf-8') as f:
+            text = f.read().replace('url("/assets/fonts/', 'url("fonts/')
+        with open(css, 'w', encoding='utf-8') as f:
+            f.write(text)
     shutil.copy(os.path.join(HERE, 'api.js'), os.path.join(out, 'demo', 'api.js'))
     for i, p in enumerate(POSTERS):
         with open(os.path.join(out, 'demo', 'poster%d.svg' % i), 'w', encoding='utf-8') as f:
@@ -107,7 +108,7 @@ def main():
          ("function haCamUrl(id, live) { return '/api/home/ha/camera?id=' + encodeURIComponent(id) + (live ? '&live=1' : '&t=' + Math.floor(Date.now() / 10000)); }",
           "function haCamUrl(id, live) { return 'demo/photo' + (id === 'camera.ingresso' ? 0 : 1) + '.svg'; }"))
     page('gallery-phone.html', os.path.join(out, 'photos.html'), script,
-         ("'/photos/thumb?c=' + code + '&id=' + id", "'demo/' + id + '.svg'"))
+         ("'/photos/thumb?c=' + phone.code + '&id=' + id", "'demo/' + id + '.svg'"))
     page('jellyfin-phone.html', os.path.join(out, 'jellyfin.html'), script)
     page('immich-phone.html', os.path.join(out, 'immich.html'), script)
     page('ha-phone.html', os.path.join(out, 'ha.html'), script)

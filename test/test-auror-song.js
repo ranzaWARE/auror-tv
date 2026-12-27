@@ -16,7 +16,7 @@ function read() { var out; song.read(function (s) { out = s; }); return out; }
 song.init({ luna: luna, now: function () { return now; } });
 replies.getActiveMediaSessions = { returnValue: true, activeMediaSessions: [{ mediaId: '_abc', appId: 'spotify-beehive' }] };
 replies.getMediaMetaData = { returnValue: true, mediaMetaData: { title: 'Bohemian\nRhapsody', artist: 'Queen', album: 'A Night at the Opera', totalDuration: '354' } };
-assert.deepEqual(read(), { title: 'Bohemian Rhapsody', artist: 'Queen', album: 'A Night at the Opera' });
+assert.deepEqual(read(), { title: 'Bohemian Rhapsody', artist: 'Queen' });
 assert.strictEqual(calls[1], 'com.webos.service.mediacontroller/getMediaMetaData {"mediaId":"_abc"}');
 now += 3000;
 read();

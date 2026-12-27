@@ -92,8 +92,6 @@ function follow(state, beat, now) {
 }
 
 if (typeof module !== "undefined") module.exports = {
-    SLACK_MS: SLACK_MS,
-    EASE_BEATS: EASE_BEATS,
     usable: usable,
     anchorAt: anchorAt,
     frameAt: frameAt,

@@ -94,7 +94,7 @@ assets/fonts/Manrope-Regular.ttf assets/fonts/Manrope-SemiBold.ttf \
 assets/fonts/OFL-Outfit.txt assets/fonts/OFL-Onest.txt assets/fonts/OFL-Manrope.txt \
 assets/ui/auror.js assets/auror-home.css assets/auror-photos.js assets/fonts/SpaceGrotesk.ttf assets/fonts/SpaceMono-Regular.ttf \
 assets/fonts/OFL-SpaceGrotesk.txt assets/fonts/OFL-SpaceMono.txt \
-assets/jellyfin-phone.html assets/search-phone.html assets/gallery-phone.html assets/immich-phone.html assets/ha-phone.html \
+assets/jellyfin-phone.html assets/search-phone.html assets/gallery-phone.html assets/immich-phone.html assets/ha-phone.html assets/auror-phone.css assets/auror-phone.js \
 assets/banners/LICENSE-simple-icons.txt assets/banners/LICENSE-streamline.txt assets/banners/apple-music.svg assets/banners/apple-tv.svg \
 assets/banners/browser.svg assets/banners/crunchyroll.svg assets/banners/dazn.svg \
 assets/banners/deezer.svg assets/banners/emby.svg assets/banners/glasshouse.svg \
@@ -164,7 +164,7 @@ lib/routes-auror.js \
 assets/screensavers/auror/main.qml assets/screensavers/auror/saver.json assets/screensavers/auror/beat.js \
 assets/screensavers/auror-immich/main.qml assets/screensavers/auror-immich/saver.json \
 assets/screensavers/auror/mimus-run-dark.gif assets/screensavers/auror/mimus-run-light.gif \
-assets/screensavers/auror/mimus-sleep-dark.gif assets/screensavers/auror/mimus-sleep-light.gif \
+assets/screensavers/auror/mimus-sleep-dark.gif \
 assets/screensavers/auror/quetza-dark.gif assets/screensavers/auror/quetza-light.gif \
 assets/screensavers/auror/mimus-headphones-dark.gif assets/screensavers/auror/mimus-dj-dark.gif assets/screensavers/auror/mimus-speakers-dark.gif \
 assets/screensavers/auror/mimus-sax-dark.gif assets/screensavers/auror/mimus-guitar-dark.gif assets/screensavers/auror/mimus-drums-dark.gif \

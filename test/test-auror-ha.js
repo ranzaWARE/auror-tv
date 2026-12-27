@@ -137,6 +137,7 @@ step('the phone lists every entity the panel could show, and saves a choice', fu
     assert.ok(r.ok, r.error);
     assert.ok(ids(r).indexOf('lock.front') === -1 && ids(r).indexOf('person.marco') === -1);
     assert.ok(ids(r).indexOf('switch.tv_plug') !== -1);
+    assert.strictEqual(r.max, 80, 'how many the TV shows, for the page to say before it sends them');
     var desk = r.entities.filter(function (e) { return e.id === 'light.desk'; })[0];
     assert.deepEqual(desk, { id: 'light.desk', group: 'power', name: 'Desk', shown: true });
     ha.choose({ c: code, ids: ['climate.living', 'switch.tv_plug', 'camera.door', 'lock.front', '../etc'] }, function (c) {
@@ -146,7 +147,18 @@ step('the phone lists every entity the panel could show, and saves a choice', fu
         assert.ok(bad.expired);
         ha.states(function (s) {
           assert.deepEqual(ids(s), ['climate.living', 'switch.tv_plug', 'camera.door']);
-          done();
+          // Home Assistant starting: the camera's integration is not up yet.
+          var before = STATES.slice();
+          STATES.splice(STATES.map(function (x) { return x.entity_id; }).indexOf('camera.door'), 1);
+          clock += 3000;
+          ha.entities(code, function (starting) {
+            STATES.length = 0;
+            STATES.push.apply(STATES, before);
+            clock += 3000;
+            assert.deepEqual(starting.entities.filter(function (e) { return e.id === 'camera.door'; }),
+              [{ id: 'camera.door', group: 'cameras', name: 'camera.door', shown: true }], 'one chosen and not listed now is still there to be kept');
+            done();
+          });
         });
       });
     });
