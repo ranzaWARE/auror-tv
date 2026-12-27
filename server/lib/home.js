@@ -2653,19 +2653,31 @@ function fnv(s) {
 // A row whose tiles opened are recorded: Last opened, and the Channels row's Last watched, then random.
 function byLastOpened(c, row) { return c.sort[row] === 'recent' || c.sort[row] === 'shuffle'; }
 
+// The channel counted last since Live TV came in front: it is read again whenever the view asks for its rows.
+var channelCounted = null;
+
 // Recorded only for such a row or one set to Most used, and only while Glasshouse Home is on.
 function noteOpened(row, id) {
   var c = readConfig();
   if (c.enabled && byLastOpened(c, row)) recent.stamp(row, id);
-  if (c.enabled && c.sort[row] === 'use') use.count(row, id);
+  if (c.enabled && c.sort[row] === 'use' && !(row === 'ch' && id === channelCounted)) use.count(row, id);
+  if (row === 'ch') channelCounted = id;
 }
 
 /*
  * What sam puts in front, opened from the view or not: an app, an HDMI input,
- * or, on leaving Live TV, the channel it was on.
+ * or, on leaving Live TV, the channel it was on. What the screen saver covered
+ * comes back in front as it goes, without having been opened again.
  */
+var underSaver = '';
 function noteForeground(was, id) {
   if (was === LIVE_TV && id !== LIVE_TV) noteLiveChannel(function () {});
+  if (id === LG_SAVER) {
+    underSaver = was;
+    return;
+  }
+  if (was === LG_SAVER && id === underSaver) return;
+  if (id === LIVE_TV && was !== LIVE_TV) channelCounted = null;
   if (!id || id === HOME_APP || id === LG_HOME) return;
   if (id === LIVE_TV && was !== LIVE_TV) noteOpened('dev', TUNER_TILE);
   var m = /^com\.webos\.app\.hdmi(\d)$/.exec(id);
@@ -4774,7 +4786,7 @@ function viewWallpapers() { return gallery.wall() || wallpapers.status(); }
 
 // The language the view was last shown in, which the screen savers write their dates in.
 var lastViewLang = 'en';
-function noteViewLang(lang) { if (typeof lang === 'string' && /^[a-z]{2}$/.test(lang)) lastViewLang = lang; }
+function noteViewLang(lang) { if (typeof lang === 'string' && /^[a-z]{2}(-[a-z]{2})?$/.test(lang)) lastViewLang = lang; }
 function viewLang() { return lastViewLang; }
 
 /*
@@ -6118,6 +6130,8 @@ function init(opts) {
   homePreloadAfterSwitchOnMs = typeof opts.preloadDelayMs === 'number' ? opts.preloadDelayMs : HOME_PRELOAD_AFTER_SWITCH_ON_MS;
   tileInput = null;
   channelReading = null;
+  channelCounted = null;
+  underSaver = '';
   if (liveState) {
     liveState.state.onChange(function (ev) {
       if (ev.group === 'application' && ev.key === 'app_id') foregroundChanged(String(ev.value || ''));

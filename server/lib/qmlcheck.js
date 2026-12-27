@@ -17,20 +17,16 @@ var msg = require('./say').msg;
 // property -> QtQuick version that introduced it
 var SINCE = {
   topPadding: [2, 6], bottomPadding: [2, 6], leftPadding: [2, 6], rightPadding: [2, 6], padding: [2, 6],
-  advance: [2, 10], renderTypeQuality: [2, 15], palette: [2, 13], containmentMask: [2, 11],
-  // AnimatedImage's; a saver retimes a GIF by stepping currentFrame instead.
-  speed: [2, 11]
+  advance: [2, 10], renderTypeQuality: [2, 15], palette: [2, 13], containmentMask: [2, 11]
 };
 // Each property as it is set, made once: the list is read often.
 var SINCE_RE = {};
-// A property the saver declares itself, as `property real speed: 1`, is its own.
-var OWN_RE = {};
-for (var p in SINCE) {
-  SINCE_RE[p] = new RegExp('(^|[\\s{;])' + p + '\\s*:');
-  OWN_RE[p] = new RegExp('\\bproperty\\s+\\S+\\s+' + p + '\\s*:');
-}
+for (var p in SINCE) SINCE_RE[p] = new RegExp('(^|[\\s{;])' + p + '\\s*:');
 // One line naming any of them, so most lines are passed over with one test.
 var ANY_SINCE = new RegExp('(' + Object.keys(SINCE).join('|') + ')\\s*:');
+// AnimatedImage's speed, from QtQuick 2.11; any other type may have a speed of
+// its own. A saver retimes a GIF by stepping currentFrame instead.
+var GIF_SPEED = /\bAnimatedImage\s*\{(?:[^{}]*[;\n])?\s*speed\s*:/;
 // anchors a Row or Column will not honour on its own children
 var BANNED = {
   Column: ['left', 'right', 'horizontalCenter', 'fill', 'centerIn'],
@@ -48,7 +44,8 @@ function codeOnly(src) {
   return src
     .replace(/"(?:[^"\\\n]|\\.)*"/g, '""')
     .replace(/'(?:[^'\\\n]|\\.)*'/g, "''")
-    .replace(/\/\*[\s\S]*?\*\//g, '')
+    // The lines kept, for the line a mistake is on.
+    .replace(/\/\*[\s\S]*?\*\//g, function (comment) { return comment.replace(/[^\n]+/g, ''); })
     .replace(/\/\/[^\n]*/g, '');
 }
 
@@ -70,13 +67,19 @@ function problem(src, name, webos) {
                { file: name, want: ver.join('.'), have: String(most) });
   }
 
+  var gif = before(ver, [2, 11]) && GIF_SPEED.exec(stripped);
+  if (gif) {
+    return msg('srv.saver.qmlSince', '{file} line {line}: {prop} needs QtQuick {need}, and it imports {have}.',
+               { file: name, line: String(stripped.slice(0, gif.index + gif[0].length).split('\n').length), prop: 'speed', need: '2.11', have: ver.join('.') });
+  }
+
   var lines = src.split('\n');
   var depth = 0, layouts = [];
   for (var n = 0; n < lines.length; n++) {
     var code = lines[n].replace(/\/\/.*$/, '');
     if (ANY_SINCE.test(code)) {
       for (var prop in SINCE) {
-        if (SINCE_RE[prop].test(code) && !OWN_RE[prop].test(code) && before(ver, SINCE[prop])) {
+        if (SINCE_RE[prop].test(code) && before(ver, SINCE[prop])) {
           return msg('srv.saver.qmlSince', '{file} line {line}: {prop} needs QtQuick {need}, and it imports {have}.',
                      { file: name, line: String(n + 1), prop: prop, need: SINCE[prop].join('.'), have: ver.join('.') });
         }

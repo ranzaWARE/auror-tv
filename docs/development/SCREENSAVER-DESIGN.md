@@ -286,7 +286,7 @@ the reason, and cannot be picked. So is one whose QML would only show black,
 since the TV reports nothing for QML it cannot load: unbalanced braces, no
 plain `import QtQuick x.y` line, a property newer than that import, anchors a
 `Row` or `Column` ignores, or an import newer than the TV's QtQuick (2.6 on
-webOS 4, 2.9 on webOS 5, 2.12 on webOS 9 and 10). `lib/qmlcheck.js` checks
+webOS 4, 2.9 on webOS 5, 2.12 on webOS 6, 9 and 10). `lib/qmlcheck.js` checks
 these on the TV; `scripts/check-screensavers.py` checks the same for every
 folder in the repository.
 

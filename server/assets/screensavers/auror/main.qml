@@ -149,6 +149,8 @@ WebOSWindow {
             width: Math.min(implicitWidth, 900)
             visible: win.song !== "" && win.mascots
             elide: Text.ElideRight
+            // A song's title is shown as it is: Qt would read tags in it as markup.
+            textFormat: Text.PlainText
             font.family: grotesk.status === FontLoader.Ready ? grotesk.name : ""
             font.pixelSize: 26
             color: win.muted

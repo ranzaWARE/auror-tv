@@ -40,6 +40,8 @@ WebOSWindow {
     property bool intoA: true
     // A photo on screen, not only a list of them: until one shows, the time stays large and wandering.
     property bool photos: false
+    // Photos in a row that did not load.
+    property int failed: 0
     // What each image is loading, for its caption: the hourly list may change under it.
     property var loadingA: null
     property var loadingB: null
@@ -56,7 +58,7 @@ WebOSWindow {
         opacity: 0
         transformOrigin: Item.Center
         Behavior on opacity { NumberAnimation { duration: 1800; easing.type: Easing.InOutQuad } }
-        onStatusChanged: if (status === Image.Ready && win.intoA) win.reveal(picA, picB)
+        onStatusChanged: if (win.intoA) win.loaded(picA, picB)
     }
 
     Image {
@@ -69,7 +71,7 @@ WebOSWindow {
         opacity: 0
         transformOrigin: Item.Center
         Behavior on opacity { NumberAnimation { duration: 1800; easing.type: Easing.InOutQuad } }
-        onStatusChanged: if (status === Image.Ready && !win.intoA) win.reveal(picB, picA)
+        onStatusChanged: if (!win.intoA) win.loaded(picB, picA)
     }
 
     // The lower edge darkened, so the time and the caption read on any photo.
@@ -93,6 +95,8 @@ WebOSWindow {
         font.pixelSize: 30
         font.weight: Font.Light
         color: win.ink
+        // A place's name is shown as it is: Qt would read tags in it as markup.
+        textFormat: Text.PlainText
         text: ""
     }
 
@@ -125,6 +129,20 @@ WebOSWindow {
         glide.start();
     }
 
+    // One photo that does not load is passed over; after two, the time alone until one does.
+    function loaded(img, old) {
+        if (img.status === Image.Ready) {
+            win.failed = 0;
+            win.reveal(img, old);
+        } else if (img.status === Image.Error) {
+            win.failed = win.failed + 1;
+            if (win.failed === 1) return win.next();
+            win.photos = false;
+            img.opacity = 0;
+            old.opacity = 0;
+        }
+    }
+
     // The new photo fades in, drawing nearer for as long as it is shown; the old one out.
     function reveal(img, old) {
         img.scale = 1.0;
@@ -153,7 +171,11 @@ WebOSWindow {
         var it = win.items[win.at % win.items.length];
         win.at = win.at + 1;
         var url = win.origin + "/api/home/immich/thumb?id=" + it.id + "&size=preview";
-        if (win.intoA) { win.loadingA = it; picA.source = url; } else { win.loadingB = it; picB.source = url; }
+        var img = win.intoA ? picA : picB;
+        if (win.intoA) win.loadingA = it; else win.loadingB = it;
+        // The same photo again, as in an album of one, would load nothing and leave what is shown still.
+        if (img.source.toString() === url) img.source = "";
+        img.source = url;
     }
 
     // The language Home was last shown in, from the server: the saver has none of its own.

@@ -14,7 +14,7 @@
 # its size, deletes it from the TV even on failure, and appends a row to
 # manifest.tsv there. SSH logs in as root unless TV_SSH_USER says otherwise.
 #
-# Refuses while /tmp/auror-beat-capture.pid names a live process: hw:0,12 may
+# Refuses while /var/run/auror-beat-capture.pid names a live process: hw:0,12 may
 # refuse a second reader. Turn "Mimus on the beat" off, or keep the screen
 # saver from showing.
 #
@@ -52,7 +52,7 @@ fi
 [ ! -e "$corpus/$name.raw" ] || die "$corpus/$name.raw already exists"
 
 # shellcheck disable=SC2016 # expanded on the TV
-if on_tv 'pid=$(cat /tmp/auror-beat-capture.pid 2>/dev/null); [ -n "$pid" ] && [ -d "/proc/$pid" ]'; then
+if on_tv 'pid=$(cat /var/run/auror-beat-capture.pid 2>/dev/null); [ -n "$pid" ] && [ -d "/proc/$pid" ]'; then
   die "the beat capture is running on the TV: turn \"Mimus on the beat\" off, or keep the screen saver from showing, then try again"
 fi
 

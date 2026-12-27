@@ -2951,7 +2951,7 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
     var never = data && data.beat && data.beat.unavailable;
     if (never === 'webos') return t('home.set.followBeatNever', 'Not on this TV: the song is heard on webOS 6 only, where Mimus follows it');
     if (never === 'device') return t('home.set.followBeatNoDevice', 'Not on this TV: it has no sound capture to hear the song from');
-    if (never === 'gave-up') return t('home.set.followBeatGaveUp', 'The song could not be heard, so Mimus keeps his own tempo until Glasshouse restarts');
+    if (never === 'gave-up') return t('home.set.followBeatGaveUp', 'The last song could not be heard, so Mimus kept his own tempo; it is tried again with the next');
     return t('home.set.followBeatHelp', 'In the screen saver, in time with the song, on TVs that allow it');
   }
   function look() { return (layout && layout.look) || { theme: 'auto', mascots: true, followBeat: true, saverBright: false, saverOff: 30, shelf: {} }; }

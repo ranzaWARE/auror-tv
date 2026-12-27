@@ -27,7 +27,8 @@ var allocBuffer = require('./util').allocBuffer;
 var WEBOS_MAJORS = [6];
 var ARECORD = 'arecord';
 var PCM_LIST = '/proc/asound/pcm';
-var PID_FILE = '/tmp/auror-beat-capture.pid';
+// Not in /tmp, where any app on the TV could leave a file or FIFO of that name.
+var PID_FILE = '/var/run/auror-beat-capture.pid';
 var MKFIFO = 'mkfifo';
 /*
  * arecord writes to this FIFO, which node drains every READ_MS. hw:0,12
@@ -37,7 +38,7 @@ var MKFIFO = 'mkfifo';
  * (TV-RESEARCH.md). 50 ms keeps most of the stream's margin before the
  * 64 KiB pipe fills (341 ms of audio) and arecord overruns the device.
  */
-var FIFO = '/tmp/auror-beat-capture.fifo';
+var FIFO = '/var/run/auror-beat-capture.fifo';
 var READ_MS = 50;
 var READ_BYTES = 65536;
 /*
@@ -116,6 +117,8 @@ var capture = null;
 var respawnTimer = null;
 var fastExits = 0;
 var gaveUp = false;
+// The music or the saver ended since the last start: a capture given up is tried again with the next.
+var ended = false;
 var silentSince = 0;
 var coolUntil = 0;
 // The last capture stopped for silence (the music taken as paused), and the one now is a probe after it.
@@ -167,6 +170,7 @@ function init(opts) {
   lastMusicAt = 0;
   fastExits = 0;
   gaveUp = false;
+  ended = false;
   logged = '';
   kickOnPoll = !opts.noKick;
   clearInterval(tickTimer);
@@ -207,7 +211,7 @@ function followed(look) {
 
 // Whether the capture should run now, all but the music asked synchronously.
 function wanted(cb) {
-  if (!home || !screensavers || gaveUp) return cb(false);
+  if (!home || !screensavers) return cb(false);
   // From Glasshouse Home a C1 (webOS 6.5.3) refused turnOnScreenSaver, and the saver
   // came up as an app with tvpower still Active (lib/screensavers trigger, Home's Test).
   var saverUp = home.screenSaverSince() || screensavers.launchedShowing();
@@ -223,7 +227,16 @@ function wanted(cb) {
 function tick() {
   wanted(function (yes) {
     // Not wanted: stopped, and a rest for silence not carried into the next music or saver.
-    if (!yes) return stop();
+    if (!yes) {
+      ended = true;
+      return stop();
+    }
+    if (gaveUp && ended) {
+      gaveUp = false;
+      fastExits = 0;
+    }
+    ended = false;
+    if (gaveUp) return;
     // A capture that has stopped giving anything at all rests as for silence.
     if (capture && capture.child && nowMs() - (capture.arrivedAt || capture.startedAt) >= SILENCE_STOP_MS) {
       return rest('no sound from the capture for 30 s', false);
@@ -250,15 +263,15 @@ function captureArgs() {
 
 /*
  * A capture left running by a server that did not get to stop it: killed
- * only when its command line is exactly the capture's, as the pid may since
- * have gone to any of LG's processes.
+ * only when its command line is exactly the capture's, by its name or its full
+ * path, as the pid may since have gone to any of LG's processes.
  */
 function killLeftover() {
   var pid = 0;
   try { pid = parseInt(readFile(pidFile), 10); } catch (e) { return; }
-  var cmdline = '';
-  try { cmdline = readFile(path.join(procDir, String(pid), 'cmdline')); } catch (e) {}
-  if (pid > 0 && cmdline === [ARECORD].concat(captureArgs()).join('\u0000') + '\u0000') {
+  var ran = [];
+  try { ran = readFile(path.join(procDir, String(pid), 'cmdline')).split('\u0000'); } catch (e) {}
+  if (pid > 0 && path.basename(ran[0] || '') === ARECORD && ran.slice(1).join(' ') === captureArgs().join(' ') + ' ') {
     try { killFn(pid, 'SIGTERM'); } catch (e) {}
     console.log('auror-beat: stopped a capture left from before');
   }
@@ -328,12 +341,13 @@ function spawnCapture(token) {
     // Non-blocking, so the open does not wait for a writer, and no read waits for data.
     c.fd = fileSystem.openSync(fifoPath, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
     var st = fileSystem.fstatSync(c.fd);
-    // /tmp is anyone's: what was opened must be the FIFO just made, not one put there in the meantime.
+    // What was opened must be the FIFO just made, not one put there in the meantime.
     if (!st.isFIFO() || st.uid !== process.getuid()) throw new Error(fifoPath + ' is not the FIFO made for the capture');
     // Through the read end's own fd, not the path: the same pipe whatever is
     // at the path by now, and with that reader open the open cannot block.
     writeFd = fileSystem.openSync(path.join(procDir, 'self', 'fd', String(c.fd)), constants.O_WRONLY);
-    child = spawnFn(ARECORD, captureArgs(), { stdio: ['ignore', writeFd, 'ignore'] });
+    var run = children.withoutInherited(ARECORD, captureArgs());
+    child = spawnFn(run.cmd, run.args, { stdio: ['ignore', writeFd, 'ignore'] });
   } catch (e) {
     closeQuiet(writeFd);
     return exited(token, 'could not start: ' + e.message);
@@ -342,7 +356,7 @@ function spawnCapture(token) {
   closeQuiet(writeFd);
   c.child = child;
   c.startedAt = nowMs();
-  // Exclusive: /tmp is anyone's, and an existing file or symlink there is refused, not followed.
+  // Exclusive: an existing file or symlink there is refused, not followed.
   if (child.pid) {
     try { fileSystem.writeFileSync(pidFile, String(child.pid), { flag: 'wx', mode: 420 }); } catch (e) {}
   }
@@ -413,7 +427,7 @@ function exited(token, why) {
   try { fileSystem.unlinkSync(pidFile); } catch (e) {}
   if (fastExits >= BACKOFF_MS.length) {
     gaveUp = true;
-    console.error('auror-beat: the capture keeps ending (' + why + '), given up until the server restarts');
+    console.error('auror-beat: the capture keeps ending (' + why + '), given up until the next music or screen saver');
     return;
   }
   var wait = BACKOFF_MS[fastExits++];
@@ -464,7 +478,7 @@ function silent() {
 /*
  * Why the beat cannot come on this TV, or null: 'webos', a webOS the capture
  * is not known to work on; 'device', no capture device; 'gave-up', the
- * capture kept ending, until the server restarts.
+ * capture kept ending the last time it was tried.
  */
 function unavailable() {
   if (!webosAllowed()) return 'webos';
@@ -514,10 +528,13 @@ function beat() {
     out = { bpm: Math.round(e.bpm * 10) / 10, epoch: Math.round(rolled + (phase ? latency : 0)), phase: phase,
       confidence: Math.round(e.confidence * 100) / 100, source: 'audio', provisional: !!e.provisional };
   }
-  var said = out ? out.bpm + ' BPM (' + out.source + (out.phase ? ', on the beat' : ', tempo only') +
-    (out.provisional ? ', provisional' : '') + ')' : 'none';
+  // The provisional tempo is refined every second: logged once, then the settled one as it changes.
+  var said = !out ? 'none' : out.provisional ? 'provisional' : String(out.bpm);
   if (said !== logged) {
-    if (logged || out) console.log('auror-beat: beat ' + said);
+    if (logged || out) {
+      console.log('auror-beat: beat ' + (out ? out.bpm + ' BPM (' + out.source + (out.phase ? ', on the beat' : ', tempo only') +
+        (out.provisional ? ', provisional' : '') + ')' : 'none'));
+    }
     logged = said;
   }
   return out;

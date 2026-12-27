@@ -17,6 +17,8 @@ var ROWS = ['app', 'dev', 'ch'];
 var HALF_LIFE_MS = 21 * 24 * 3600000;
 var MAX_IDS = 100;
 var SAVE_DELAY_MS = 5000;
+// A tile counted as it opens is counted again as its app comes in front: the same open.
+var SAME_OPEN_MS = 15000;
 
 var file = '/var/lib/tvweb/home-use.json';
 var nowMs = Date.now;
@@ -58,12 +60,14 @@ function save() {
   }
 }
 
-function weight(c, at) { return c ? c.n * Math.pow(0.5, (at - c.at) / HALF_LIFE_MS) : 0; }
+// A TV can start with its clock in the past: a count from later is taken as from now.
+function weight(c, at) { return c ? c.n * Math.pow(0.5, Math.max(0, at - c.at) / HALF_LIFE_MS) : 0; }
 
 function count(row, id) {
   if (ROWS.indexOf(row) === -1 || typeof id !== 'string' || !id || id.length > 200) return;
-  var t = load()[row], at = nowMs();
-  t[id] = { n: weight(t[id], at) + 1, at: at };
+  var t = load()[row], at = nowMs(), was = t[id];
+  if (was && at >= was.at && at - was.at < SAME_OPEN_MS) return;
+  t[id] = { n: weight(was, at) + 1, at: was ? Math.max(at, was.at) : at };
   var ids = Object.keys(t);
   if (ids.length > MAX_IDS) {
     ids.sort(function (a, b) { return weight(t[a], at) - weight(t[b], at); });

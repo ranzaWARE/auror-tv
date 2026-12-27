@@ -2535,7 +2535,6 @@ function askTvpower(fgId, cb) {
   });
 }
 
-// The staged screen saver's declared entities: what /api/entity may serve.
 function previewAppDir(id) {
   return path.join(previewAppRoot, id);
 }

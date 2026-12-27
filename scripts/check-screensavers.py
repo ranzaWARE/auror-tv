@@ -38,9 +38,10 @@ SINCE = {
     'leftPadding': (2, 6), 'rightPadding': (2, 6), 'padding': (2, 6),
     'advance': (2, 10), 'renderTypeQuality': (2, 15),
     'palette': (2, 13), 'containmentMask': (2, 11),
-    # AnimatedImage's; a saver retimes a GIF by stepping currentFrame instead.
-    'speed': (2, 11),
 }
+# AnimatedImage's speed, from QtQuick 2.11; any other type may have a speed of
+# its own. A saver retimes a GIF by stepping currentFrame instead.
+GIF_SPEED = re.compile(r'\bAnimatedImage\s*\{(?:[^{}]*[;\n])?\s*speed\s*:')
 # anchors a Row or Column will not honour on its own children
 BANNED = {
     'Column': ('left', 'right', 'horizontalCenter', 'fill', 'centerIn'),
@@ -58,7 +59,8 @@ def check(path):
     # and stripping comments before strings would eat the rest of that line.
     stripped = re.sub(r'"(?:[^"\\\n]|\\.)*"', '""', src)
     stripped = re.sub(r"'(?:[^'\\\n]|\\.)*'", "''", stripped)
-    stripped = re.sub(r'/\*.*?\*/', '', stripped, flags=re.S)
+    # The lines kept, for the line a mistake is on.
+    stripped = re.sub(r'/\*.*?\*/', lambda c: re.sub(r'[^\n]+', '', c.group()), stripped, flags=re.S)
     stripped = re.sub(r'//[^\n]*', '', stripped)
     opens, closes = stripped.count('{'), stripped.count('}')
     if opens != closes:
@@ -71,6 +73,11 @@ def check(path):
     else:
         ver = (int(m.group(1)), int(m.group(2)))
 
+    gif = GIF_SPEED.search(stripped) if ver < (2, 11) else None
+    if gif:
+        bad.append((stripped.count('\n', 0, gif.end()) + 1,
+                    'speed needs QtQuick 2.11, file imports %d.%d' % ver))
+
     # Track brace depth so a Row/Column's direct children can be told apart
     # from anything nested deeper inside them.
     depth = 0
@@ -79,9 +86,6 @@ def check(path):
         code = re.sub(r'//.*$', '', line)
 
         for prop, since in SINCE.items():
-            # A property the saver declares itself, as `property real speed: 1`, is its own.
-            if re.search(r'\bproperty\s+\S+\s+' + prop + r'\s*:', code):
-                continue
             if re.search(r'(^|[\s{;])' + prop + r'\s*:', code) and ver < since:
                 bad.append((n, '%s needs QtQuick %d.%d, file imports %d.%d'
                             % (prop, since[0], since[1], ver[0], ver[1])))

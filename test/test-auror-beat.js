@@ -530,7 +530,17 @@ function pollAndTick() { beatModule.polled(); beatModule.tick(); runQueued(); }
   advance(10000);
   pollAndTick();
   assert.strictEqual(spawned.length, 4, 'the third retry ending as fast: given up');
+  assert.strictEqual(beatModule.unavailable(), 'gave-up');
   noLeaks('given up');
+  env.playing = false;
+  advance(5000);
+  pollAndTick();
+  assert.strictEqual(beatModule.unavailable(), 'gave-up', 'said until it is tried again');
+  env.playing = true;
+  advance(5000);
+  pollAndTick();
+  assert.strictEqual(spawned.length, 5, 'the next music tries it again');
+  assert.strictEqual(beatModule.unavailable(), null);
 
   // Two fast exits, then one after 11 s: the wait is 1 s again, not 4.
   function retryWait() {
@@ -715,6 +725,12 @@ function second(loud) {
   advance(5000);
   pollAndTick();
   assert.deepEqual(killed, [[322, 'SIGTERM']], 'the exact capture left from before is stopped');
+  beatModule.stop();
+  fs.writeFileSync(pidFile, '323');
+  files['/fakeproc/323/cmdline'] = '/usr/bin/' + CMD;
+  advance(5000);
+  pollAndTick();
+  assert.deepEqual(killed[1], [323, 'SIGTERM'], 'and one started by its full path');
   console.log('  ✓ a leftover capture is killed only when its command line matches exactly');
 })();
 
@@ -756,6 +772,10 @@ function second(loud) {
   var b1 = beatModule.beat();
   est = { bpm: 120, beatSample: 0, confidence: 0.9 };
   beatModule.beat();
+  est = { bpm: 124, beatSample: 0, confidence: 0.5, provisional: true };
+  beatModule.beat();
+  est = { bpm: 125, beatSample: 0, confidence: 0.5, provisional: true };
+  beatModule.beat();
   est = { bpm: 126, beatSample: 0, confidence: 0.9 };
   beatModule.beat();
   console.log = realLog;
@@ -763,7 +783,8 @@ function second(loud) {
   beatModule.stop();
   assert.deepEqual(Object.keys(b1).sort(), ['bpm', 'confidence', 'epoch', 'phase', 'provisional', 'source']);
   assert.deepEqual(logs, ['auror-beat: beat 120 BPM (audio, tempo only)',
-    'auror-beat: beat 126 BPM (audio, tempo only)'], 'logged once per tempo');
+    'auror-beat: beat 124 BPM (audio, tempo only, provisional)',
+    'auror-beat: beat 126 BPM (audio, tempo only)'], 'logged once per tempo, a provisional one once however it is refined');
   console.log('  ✓ the beat as published, logged once per tempo');
 })();
 

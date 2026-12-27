@@ -1629,13 +1629,19 @@ step('a refused device tile leaves the next remote input switch recorded', funct
 step('a row set to Most used puts the tile opened most first, and forgets once back in its own order', function (done) {
   clock = 1000;
   start({ enabled: true, order: { app: ['cdp-30', 'youtube.leanback.v4', 'netflix'] } }, { now: function () { return clock; } });
+  // An hour in the app each time: an app in front again within seconds is the same open.
+  function used(id) { at(id); at('com.webos.app.screensaver'); at(id); clock += 3600000; at(LG_HOME); }
   home.setLayout({ sort: { app: 'use' } }, function (r) {
     assert.strictEqual(r.layout.sort.app, 'use');
-    at('netflix'); at(LG_HOME);
-    at('youtube.leanback.v4'); at(LG_HOME);
-    at('youtube.leanback.v4'); at(LG_HOME);
+    used('netflix');
+    used('youtube.leanback.v4');
+    used('youtube.leanback.v4');
     home.catalogue(function (c) {
       assert.deepEqual(c.order.app, ['youtube.leanback.v4', 'netflix', 'cdp-30', 'lg-home'], 'most opened first, never opened in the row\'s order, LG Home last');
+      home.flush();
+      var counted = JSON.parse(fs.readFileSync(path.join(dir, 'home-use.json'), 'utf8')).app;
+      assert.deepEqual(Object.keys(counted).sort(), ['netflix', 'youtube.leanback.v4'], 'the screen saver is no use of an app');
+      assert.ok(counted.netflix.n === 1 && counted['youtube.leanback.v4'].n < 2.001, 'back from the screen saver is not opened again');
       // Three weeks on, YouTube's two opens count as one: a fresh one for Netflix puts it level, and ahead by the row's order.
       clock += 21 * 24 * 3600000;
       at('netflix'); at(LG_HOME);
