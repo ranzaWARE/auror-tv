@@ -128,7 +128,7 @@ function unreachable(err) {
   if (auror.certRefused(err)) {
     return msg('srv.immich.cert', 'The TV does not trust Immich\'s certificate: use its http:// address on the home network');
   }
-  return msg('srv.immich.noAnswer', 'Immich did not answer');
+  return msg('srv.aurorImmich.noAnswer', 'Immich did not answer');
 }
 
 function notLinked() { return msg('srv.immich.none', 'Immich is not linked'); }
@@ -529,7 +529,7 @@ function link(body, cb) {
   var key = String(body.key || '').trim();
   if (!tries) return cb({ ok: false, error: msg('srv.home.jfServer', 'the server address is not valid') });
   if (!Array.isArray(tries)) return cb({ ok: false, error: msg('srv.immich.badPort', 'the port is a number from 1 to 65535') });
-  if (!/^[A-Za-z0-9_\-+=\/.]{16,128}$/.test(key)) return cb({ ok: false, error: msg('srv.immich.key', 'that is not an Immich API key: make one in Immich, Account settings, API keys') });
+  if (!/^[A-Za-z0-9_\-+=\/.]{16,128}$/.test(key)) return cb({ ok: false, error: msg('srv.aurorImmich.key', 'that is not an Immich API key: make one in Immich, Account settings, API keys') });
   findServer(tries, function (server, error) {
     if (!server) return cb({ ok: false, error: error });
     tryKey(server, key, function (refused, albumCount) {

@@ -4,7 +4,7 @@
 let cfgPasswordSet = false;
 let cfgTls = false;
 let cfgVerify = false;
-let cfgHaEnabled = true;
+let cfgHaEnabled = false;
 let cfgHaUrl = '';
 let cfgHaTokenSet = false;
 let cfgHaWritable = true;
@@ -200,7 +200,7 @@ const haEditing = { ha: false, mqtt: false };
 
 function haGoTo(id) {
   const el = q(id);
-  if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (el && el.scrollIntoView) el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
 }
 
 function haShowForm(which) {
@@ -212,6 +212,8 @@ function haShowForm(which) {
 }
 
 function setGoal(prefix, dot, text, configured) {
+  const path = q(prefix + '-path');
+  if (path && path.className !== dot) path.className = dot;
   const d = q(prefix + '-goal-dot');
   if (d) d.className = 'mqtt-dot ' + dot;
   const tx = q(prefix + '-goal-txt');
@@ -282,7 +284,7 @@ let mqttConnecting = false;
 
 function cfgMsg(text, kind) {
   const el = q(mqttConnecting ? 'mqtt-connect-msg' : 'cfg-msg');
-  el.textContent = text;
+  el.textContent = sentence(text);
   el.className = 'cfg-msg' + (kind ? ' ' + kind : '');
 }
 
@@ -365,9 +367,15 @@ function prefillBrokerHost() {
   renderMqttTopology(cfgLastStatus);
 }
 
-let cfgEntities = { controls: true, oled: true, video: true, system: true, diagnostics: true, disabled: [] };
+let cfgEntities = { controls: true, oled: true, video: true, system: true, diagnostics: true,
+  picture_settings: false, sound_settings: false, input_settings: false, other_settings: false, disabled: [] };
 let cfgCatalogue = [];
 let cfgCategories = [];
+
+// Whether a category's toggle is on: the new settings categories start off.
+function cfgCatOn(cat) {
+  return cat.offByDefault ? cfgEntities[cat.id] === true : cfgEntities[cat.id] !== false;
+}
 
 function renderEntitiesUI() {
   const container = q('cfg-ents');
@@ -381,7 +389,7 @@ function renderEntitiesUI() {
   for (const cat of cfgCategories) {
     const catEnts = cfgCatalogue.filter(e => e.cat === cat.id);
     const count = catEnts.length;
-    const catOn = cfgEntities[cat.id] !== false;
+    const catOn = cfgCatOn(cat);
     let activeInCat = 0;
     if (catOn) {
       for (const e of catEnts) {
@@ -412,7 +420,7 @@ function renderEntitiesUI() {
     for (const cat of cfgCategories) {
       const catEnts = cfgCatalogue.filter(e => e.cat === cat.id);
       if (!catEnts.length) continue;
-      const catOn = cfgEntities[cat.id] !== false;
+      const catOn = cfgCatOn(cat);
       subHtml += `<div class="pv-g" style="margin-top:16px"><span>${esc(cat.name)}</span></div>`;
       subHtml += `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:4px 12px;margin-top:8px">`;
       for (const e of catEnts) {
@@ -465,7 +473,8 @@ function cfgToggleMediaPlayer() {
 }
 
 function cfgToggleCat(catId) {
-  cfgEntities[catId] = !(cfgEntities[catId] !== false);
+  const cat = cfgCategories.filter(c => c.id === catId)[0] || {};
+  cfgEntities[catId] = !(cat.offByDefault ? cfgEntities[catId] === true : cfgEntities[catId] !== false);
   renderEntitiesUI();
 }
 
@@ -656,7 +665,7 @@ async function loadSettings(keepMsg) {
     cfgSyncTls();
 
     const ha = j.homeAssistant || {};
-    cfgHaEnabled = ha.enabled !== false;
+    cfgHaEnabled = ha.enabled === true;
     cfgHaUrl = ha.url || '';
     cfgHaTokenSet = !!ha.tokenSet;
     cfgHaWritable = !!j.writable;
@@ -760,14 +769,13 @@ async function saveSettings() {
       discoveryPrefix: q('cfg-disc').value,
       telemetryIntervalMs: cfgIntervalMs(q('cfg-interval').value),
       universalMediaPlayer: cfgMediaPlayer,
-      entities: {
-        controls: cfgEntities.controls !== false,
-        oled: cfgEntities.oled !== false,
-        video: cfgEntities.video !== false,
-        system: cfgEntities.system !== false,
-        diagnostics: cfgEntities.diagnostics !== false,
-        disabled: cfgEntities.disabled || []
-      }
+      entities: (function () {
+        // Every category the server knows: the new settings ones start off, the rest on.
+        const ents = {};
+        for (const c of cfgCategories) ents[c.id] = cfgCatOn(c);
+        ents.disabled = cfgEntities.disabled || [];
+        return ents;
+      })()
     },
     device: { id: q('cfg-devid').value },
     iconServer: cfgIcons
@@ -858,16 +866,16 @@ function setHaFeedback(text, kind, title) {
     if (errEl) {
       errEl.hidden = false;
       if (title && title !== text && typeof esc === 'function') {
-        errEl.innerHTML = '<b>' + esc(title) + '</b>' + esc(text || '');
+        errEl.innerHTML = '<b>' + esc(title) + '</b>' + esc(sentence(text));
       } else {
-        errEl.textContent = text || '';
+        errEl.textContent = sentence(text);
       }
     }
     return;
   }
   if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
   if (msgEl) {
-    msgEl.textContent = text || '';
+    msgEl.textContent = sentence(text);
     msgEl.className = kind ? 'cfg-msg ' + kind : 'cfg-msg';
   }
 }
@@ -898,7 +906,7 @@ async function toggleHaEnabled() {
       setHaFeedback(j.error || saveErrTitle, 'bad', j.error ? saveErrTitle : '');
       return;
     }
-    cfgHaEnabled = j.enabled !== false;
+    cfgHaEnabled = j.enabled === true;
     renderHaEnabledToggle();
     if (typeof resetHaEntitiesCache === 'function') resetHaEntitiesCache();
     if (typeof loadScreensavers === 'function') loadScreensavers();
@@ -1060,7 +1068,8 @@ async function saveHaSettings() {
   if (!btn) return;
   const url = q('cfg-ha-url') ? q('cfg-ha-url').value.trim() : '';
   const token = q('cfg-ha-token') ? q('cfg-ha-token').value.trim() : '';
-  const payload = { enabled: cfgHaEnabled, url: url, tlsRejectUnauthorized: cfgHaVerify };
+  const enabling = cfgHaEnabled || (!cfgHaUrl && !cfgHaTokenSet && url !== '');
+  const payload = { enabled: enabling, url: url, tlsRejectUnauthorized: cfgHaVerify };
   if (token !== '') payload.token = token;
   else if (url === '') payload.clearToken = true;
 
@@ -1079,7 +1088,7 @@ async function saveHaSettings() {
       setHaFeedback(j.error || saveErrTitle, 'bad', j.error ? saveErrTitle : '');
       return;
     }
-    cfgHaEnabled = j.enabled !== false;
+    cfgHaEnabled = j.enabled === true;
     cfgHaUrl = j.url || '';
     cfgHaTokenSet = !!j.tokenSet;
     haEditing.ha = false;

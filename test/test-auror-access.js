@@ -210,7 +210,8 @@ TV_ONLY.forEach(function (route) {
     [[LAN, '192.168.8.2:8080'], ['127.0.0.1', 'evil.example:8080']].forEach(function (caller) {
       var r = tryRoute(route[0], caller[0], caller[1]);
       assert.strictEqual(r.statusCode, 403, caller.join(' '));
-      assert.strictEqual(r.json.error, 'This answers only the TV itself.');
+      // Without a password, Glasshouse refuses a name it does not know before any route.
+      assert.ok(r.json.error === 'This answers only the TV itself.' || /does not answer to this name/.test(r.json.error), r.json.error);
       assert.deepEqual(r.reached, [], caller.join(' '));
     });
   });
@@ -323,10 +324,11 @@ row('SSH from the network with a wrong token', function () {
   assert.ok(!flagSet(), 'no flag file');
 });
 row('SSH from a rebinding page, token set, not given', function () {
-  assert.strictEqual(request({ url: '/api/home/ssh', from: '127.0.0.1', host: 'evil.example:8080' }).statusCode, 403);
+  // Refused as unauthorised before AUROR's route sees it, or by the route itself.
+  assert.ok([401, 403].indexOf(request({ url: '/api/home/ssh', from: '127.0.0.1', host: 'evil.example:8080' }).statusCode) !== -1);
   var r = request({ url: '/api/home/ssh', method: 'POST', from: '127.0.0.1', host: 'evil.example:8080',
     origin: 'http://evil.example:8080', body: { on: true } });
-  assert.strictEqual(r.statusCode, 403);
+  assert.ok([401, 403].indexOf(r.statusCode) !== -1, String(r.statusCode));
   assert.ok(!flagSet(), 'no flag file');
 });
 row('SSH from a rebinding page with the token', function () {

@@ -161,6 +161,7 @@ M3uReader.prototype.line = function (line) {
   if (/^#EXTM3U/i.test(t)) {
     this.seenHeader = true;
     var a = parseAttrs(t.slice(7));
+    this.catchup = a.catchup || a['catchup-type'] || '';
     var guides = [a['url-tvg'], a['x-tvg-url'], a['tvg-url']].filter(Boolean).join(',');
     if (guides) {
       var self = this;
@@ -178,9 +179,11 @@ M3uReader.prototype.line = function (line) {
       group: p.attrs['group-title'] || '',
       tvgId: p.attrs['tvg-id'] || '',
       tvgName: p.attrs['tvg-name'] || '',
+      fallback: p.attrs['glasshouse-fallback'] || '',
       logo: p.attrs['tvg-logo'] || p.attrs.logo || '',
       number: p.attrs['tvg-chno'] || p.attrs['channel-number'] || p.attrs['tvg-num'] || '',
       shift: parseFloat(p.attrs['tvg-shift']) || 0,
+      archive: archiveDays(p.attrs, this.catchup),
       headers: false,
       drm: false,
       radio: isRadio(p.attrs),
@@ -204,7 +207,7 @@ M3uReader.prototype.line = function (line) {
   if (t.charAt(0) === '#') return;
   // A URL line: the entry it ends, or a bare URL with no #EXTINF.
   /** @type {any} */
-  var e = this.pending || { name: '', group: '', tvgId: '', tvgName: '', logo: '', number: '', shift: 0, headers: false, drm: false, radio: false, notRadio: false };
+  var e = this.pending || { name: '', group: '', tvgId: '', tvgName: '', logo: '', number: '', shift: 0, archive: 0, headers: false, drm: false, radio: false, notRadio: false };
   this.pending = null;
   var url = t;
   var bar = url.indexOf('|');
@@ -223,6 +226,12 @@ M3uReader.prototype.line = function (line) {
   if (++this.count > LIMITS.entries) throw LimitError('limit-entries');
   if (!e.name) e.name = e.tvgName || 'Channel ' + (e.number || this.count);
   if (detectRadio(e)) e.radio = true;
+  if (e.radio || !FLUSSONIC_LIVE.test(url)) e.archive = 0;
+  // Only explicit, independent HTTPS HLS links. Never copy login or headers from the primary.
+  if (!e.fallback || e.radio || e.headers || e.drm || e.unsupported || e.fallback === url ||
+      !/\.m3u8(?:\?|$)/i.test(url) || !safeDerivedUrl(e.fallback) ||
+      !/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}\/[^?#]+\.m3u8(?:\?[^#]*)?$/i.test(e.fallback) ||
+      /[\\|\x00-\x1f\x7f]/.test(e.fallback) || NOT_LIVE.test(e.fallback)) delete e.fallback;
   delete e.notRadio;
   this.onEntry(e);
 };
@@ -367,6 +376,32 @@ function xtreamArchiveUrl(server, user, pass, streamId, startMs, minutes, utcOff
     Math.max(1, Math.ceil(minutes)) + '/' + at + '/' + streamId + '.' + (ext === 'ts' ? 'ts' : 'm3u8');
 }
 
+/*
+ * Days of archive an M3U entry names: catchup-days, tvg-rec or timeshift. A
+ * playlist naming another kind of catch-up than Flussonic's (its header's
+ * kind, unless the entry has its own) counts as none, as its addresses differ.
+ */
+function archiveDays(attrs, headerKind) {
+  var kind = attrs.catchup || attrs['catchup-type'] || headerKind || '';
+  if (kind && !/^(flussonic|flussonic-hls|fs)$/i.test(kind)) return 0;
+  return Math.max(0, parseInt(attrs['catchup-days'] || attrs['tvg-rec'] || attrs.timeshift, 10) || 0);
+}
+
+// A Flussonic server's live HLS address: /channel/index.m3u8, or its video and mono variants.
+var FLUSSONIC_LIVE = /^(https?:\/\/[^\/?#]+\/[^?#]+\/(?:index|video|mono))\.m3u8(\?[^#]*)?$/i;
+
+/*
+ * A programme from a Flussonic channel's archive, from its live address:
+ * index.m3u8 becomes index-START-LENGTH.m3u8, both in seconds, the start in
+ * UTC. The host and the query (its token) stay as they are. null for another
+ * kind of address.
+ */
+function flussonicArchiveUrl(url, startMs, minutes) {
+  var m = FLUSSONIC_LIVE.exec(String(url || ''));
+  if (!m) return null;
+  return m[1] + '-' + Math.floor(startMs / 1000) + '-' + Math.max(1, Math.ceil(minutes)) * 60 + '.m3u8' + (m[2] || '');
+}
+
 // The output a <video> can take: HLS where the panel allows it.
 function xtreamExtension(formats) {
   if (!formats || !formats.length || formats.indexOf('m3u8') !== -1) return 'm3u8';
@@ -413,6 +448,7 @@ function unescapeXml(s) {
 
 // An element's text: CDATA as written, the rest unescaped, tags dropped.
 function xmlText(s) {
+  if (s.indexOf('<') === -1) return s.indexOf('&') === -1 ? s : unescapeXml(s);
   var out = '', re = /<!\[CDATA\[([\s\S]*?)\]\]>/g, last = 0, m;
   while ((m = re.exec(s))) {
     out += unescapeXml(s.slice(last, m.index).replace(/<[^>]*>/g, '')) + m[1];
@@ -428,8 +464,10 @@ function xmlAttrs(tag) {
 }
 
 // The first child element named name, its text, preferring lang when given.
+var CHILD_RE = {};
 function childText(body, name, lang) {
-  var re = new RegExp('<' + name + '(\\s[^>]*)?>([\\s\\S]*?)</' + name + '\\s*>', 'g'), m, first = null;
+  var re = CHILD_RE[name] = CHILD_RE[name] || new RegExp('<' + name + '(\\s[^>]*)?>([\\s\\S]*?)</' + name + '\\s*>', 'g'), m, first = null;
+  re.lastIndex = 0;
   while ((m = re.exec(body))) {
     var text = xmlText(m[2]);
     if (first === null) first = text;
@@ -464,7 +502,10 @@ function xmltvTime(v) {
  * time. Everything else (the DOCTYPE, comments, the <tv> wrapper) is passed
  * over unread. An element larger than elementBytes fails with limit-entry.
  */
-function XmltvReader(onChannel, onProgramme) {
+// wants(channel id), where given: a programme it says no to is counted, and its text not read.
+function XmltvReader(onChannel, onProgramme, wants, allowLoopback) {
+  this.wants = wants || null;
+  this.allowLoopback = !!allowLoopback;
   this.buf = '';
   this.onChannel = onChannel;
   this.onProgramme = onProgramme;
@@ -498,10 +539,12 @@ XmltvReader.prototype.noteClose = function (between) {
   if (open === -1 || open > close) this.closed = true;
 };
 XmltvReader.prototype.scan = function (final) {
-  var s = this.buf, pos = 0;
+  var s = this.buf, pos = 0, ch = -2, pr = -2;
   this.unfinished = false;
   for (;;) {
-    var ch = s.indexOf('<channel', pos), pr = s.indexOf('<programme', pos);
+    // Looked for again only once passed: a guide has its channels first, and each programme searched the rest for one more.
+    if (ch !== -1 && ch < pos) ch = s.indexOf('<channel', pos);
+    if (pr !== -1 && pr < pos) pr = s.indexOf('<programme', pos);
     var at = ch === -1 ? pr : pr === -1 ? ch : Math.min(ch, pr);
     this.noteClose(s.slice(pos, at === -1 ? s.length : at));
     if (at === -1) {
@@ -540,12 +583,12 @@ XmltvReader.prototype.scan = function (final) {
       var icon = /<icon\s[^>]*>/i.exec(body);
       if (icon) {
         var src = xmlAttrs(icon[0]).src;
-        if (safeDerivedUrl(src)) channel.icon = src;
+        if (safeDerivedUrl(src, this.allowLoopback)) channel.icon = src;
       }
       this.onChannel(channel);
     } else {
       this.programmes++;
-      this.onProgramme({
+      if (!this.wants || this.wants(attrs.channel || '')) this.onProgramme({
         channel: attrs.channel || '',
         start: xmltvTime(attrs.start),
         stop: xmltvTime(attrs.stop),
@@ -766,23 +809,52 @@ var WORD_MARKS = { '4k': 'uhd', '8k': 'uhd', uhd: 'uhd', '2160p': 'uhd', fhd: 'f
 function wordMark(word) { return WORD_MARKS.hasOwnProperty(word) ? WORD_MARKS[word] : ''; }
 
 /*
- * Which guide channel each wanted channel takes: its epgId exactly, then a
+ * A name without the notes iptv-org's lists end it with: the height of the
+ * picture, and that a stream is blocked abroad or off at times ("DW English
+ * (1080p) [Not 24/7;Geo-blocked]"). Any other ending can name another
+ * channel, as "[+1]" does, and stays.
+ */
+var LIST_NOTES = /(?:\s*(?:\(\d{3,4}[pi]\)|\[(?:geo-blocked|not 24\/7)(?:;(?:geo-blocked|not 24\/7))*\]))+\s*$/i;
+function withoutListNotes(name) { return String(name || '').replace(LIST_NOTES, ''); }
+
+// The one ID of a list, or '' where there are more or none.
+function only(ids) { return ids && ids.length === 1 ? ids[0] : ''; }
+function byName(name, guide) { return only(guide.names && guide.names[guideName(name)]) || only(guide.aliases && guide.aliases[guideAlias(name)]); }
+
+// The entry chosen by hand. By its name where its guide gives it another ID, or has another link: the ID can be another channel's there.
+function chosenEntry(choice, guide) {
+  var own = choice.feed === guide.feed;
+  if (own && guide.ids[choice.id]) return choice.id;
+  return own || guide.feeds.indexOf(choice.feed) === -1 ? only(guide.names[guideName(choice.name)]) : '';
+}
+
+/*
+ * Which guide channel each wanted channel takes: the one chosen for it
+ * (choice, lib/iptv-guides) and no other; else its epgId exactly, then a
  * normalised id or display name only where exactly one guide channel has it.
- * wanted: [{ key, epgId, name }]; guide: { ids: {id: true}, byNorm: {norm: [ids]} }.
+ * wanted: [{ key, epgId, name, choice }]; guide: { feed, feeds: those of all
+ * the source's guides, ids: {id: true}, names, aliases, byNorm: {norm: [ids]} }.
  */
 function matchGuide(wanted, guide) {
   var out = {};
+  function loose(name) { return only(guide.byNorm[normalise(name)]); }
+  function matched(w) {
+    if (w.epgId && guide.ids[w.epgId]) return w.epgId;
+    return byName(w.name, guide) || loose(w.epgId) || loose(w.name) || loose(guideAlias(w.name));
+  }
   wanted.forEach(function (w) {
-    if (w.epgId && guide.ids[w.epgId]) { out[w.key] = w.epgId; return; }
-    var exact = guide.names && guide.names[guideName(w.name)];
-    if (exact && exact.length === 1) { out[w.key] = exact[0]; return; }
-    var alias = guide.aliases && guide.aliases[guideAlias(w.name)];
-    if (alias && alias.length === 1) { out[w.key] = alias[0]; return; }
-    var tries = [normalise(w.epgId), normalise(w.name), normalise(guideAlias(w.name))];
-    for (var i = 0; i < tries.length; i++) {
-      var hit = tries[i] && guide.byNorm[tries[i]];
-      if (hit && hit.length === 1) { out[w.key] = hit[0]; return; }
-    }
+    var id = w.choice ? chosenEntry(w.choice, guide) : matched(w);
+    if (id) out[w.key] = id;
+  });
+  return out;
+}
+
+// For those map leaves out, by the whole name without a list's notes: the loose form of "ITV1 (720p)" would be that of "ITV +1".
+function matchWithoutNotes(wanted, guide, map) {
+  var out = {};
+  wanted.forEach(function (w) {
+    var id = !w.choice && !map[w.key] && byName(withoutListNotes(w.name), guide);
+    if (id) out[w.key] = id;
   });
   return out;
 }
@@ -796,6 +868,8 @@ function matchGuide(wanted, guide) {
 function guideVariants(wanted, guide, map) {
   var out = {};
   wanted.forEach(function (w) {
+    // An entry chosen by hand is that one alone.
+    if (w.choice) return;
     var first = map[w.key], list = [];
     [normalise(w.epgId), normalise(w.name), normalise(guideAlias(w.name))].forEach(function (n) {
       (n && guide.byNorm[n] || []).forEach(function (id) {
@@ -879,11 +953,48 @@ function imageType(buf) {
   return null;
 }
 
-// http(s) only, no user name or password in the address.
-function safeDerivedUrl(u) {
+// True for loopback or unspecified hostnames/IPs (localhost, 127.0.0.0/8, 0.0.0.0, ::1,
+// IPv4-mapped loopback, or decimal/hex/octal loopback forms). Private LAN IPs stay allowed.
+function isLoopbackHost(host) {
+  var h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!h) return false;
+  if (h === 'localhost' || /\.localhost$/.test(h)) return true;
+  if (h === '::1' || h === '::' || /^0*(?::0*){1,7}:0*1?$/.test(h)) return true;
+  if (/^::ffff:/.test(h)) {
+    var v4 = h.slice(7);
+    if (/^(?:127|0)\./.test(v4)) return true;
+    var hm = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(v4);
+    if (hm) {
+      var hi = parseInt(hm[1], 16) >> 8;
+      if (hi === 127 || hi === 0) return true;
+    }
+  }
+  if (/^(?:127|0)\./.test(h)) return true;
+  if (/^(?:0x[0-9a-f]+|\d+)$/.test(h)) {
+    var n = h.indexOf('0x') === 0 ? parseInt(h, 16) : (h[0] === '0' && h.length > 1 ? parseInt(h, 8) : parseInt(h, 10));
+    if (n >= 0 && n <= 0xffffffff) {
+      var first = (n >>> 24) & 255;
+      if (first === 127 || first === 0) return true;
+    }
+  }
+  if (/^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){1,3}$/.test(h)) {
+    var p0 = h.split('.')[0];
+    var b0 = p0.indexOf('0x') === 0 ? parseInt(p0, 16) : (p0[0] === '0' && p0.length > 1 ? parseInt(p0, 8) : parseInt(p0, 10));
+    if (b0 === 127 || b0 === 0) return true;
+  }
+  return false;
+}
+
+// http(s) only, no user name or password in the address, and not the TV itself.
+function safeDerivedUrl(u, allowLoopback) {
   u = String(u || '');
   if (u.length > 2048 || !/^https?:\/\/[^\s]+$/i.test(u)) return false;
-  return !/^https?:\/\/[^\/?#]*@/i.test(u);
+  if (/^https?:\/\/[^\/?#]*@/i.test(u)) return false;
+  if (!allowLoopback) {
+    var m = /^https?:\/\/(\[[^\]]+\]|[^\/:?#]+)/i.exec(u);
+    if (!m || isLoopbackHost(m[1])) return false;
+  }
+  return true;
 }
 
 /*
@@ -907,6 +1018,7 @@ module.exports = {
   xtreamExtension: xtreamExtension,
   xtreamUtcOffset: xtreamUtcOffset,
   xtreamArchiveUrl: xtreamArchiveUrl,
+  flussonicArchiveUrl: flussonicArchiveUrl,
   maybeBase64: maybeBase64,
   unescapeXml: unescapeXml,
   xmltvTime: xmltvTime,
@@ -923,13 +1035,16 @@ module.exports = {
   eventOf: eventOf,
   guideName: guideName,
   guideAlias: guideAlias,
+  withoutListNotes: withoutListNotes,
   matchGuide: matchGuide,
+  matchWithoutNotes: matchWithoutNotes,
   guideVariants: guideVariants,
   urlDigest: urlDigest,
   entryHint: entryHint,
   carryKeys: carryKeys,
   imageType: imageType,
   safeDerivedUrl: safeDerivedUrl,
+  isLoopbackHost: isLoopbackHost,
   clip: clip,
   cell: cell,
   sha1: sha1
