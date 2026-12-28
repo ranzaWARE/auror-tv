@@ -40,6 +40,7 @@ var STARTUP_MS = 30000;
  */
 var monotonicMs = require('./util').monotonicMs;
 var fs = require('fs');
+var childProcess = require('child_process');
 var palmbus = require('./palmbus');
 var bornAt = monotonicMs();
 // { fn, level }: urgent starts (a remote key press, 2) wait at the front, then
@@ -98,6 +99,43 @@ function launch(fn, urgent, first) {
  */
 function diedEarly(err) {
   return !!(err && err.signal && !err.killed);
+}
+
+/**
+ * child_process.execFile, for a program that runs, answers and ends: started
+ * from a timer, for the fork handler described in drainLaunches, and started
+ * once more if it still aborted before running. It does not wait for a turn
+ * in the queue, so a page that asks for a dozen at once is no slower.
+ * @param {string} file
+ * @param {Array<string>} args
+ * @param {*} opts options, or the callback where there are none
+ * @param {function(*, *, *): void} [cb]
+ * @returns {{kill: function(string=): void}} stops it, started or not
+ */
+function execFile(file, args, opts, cb) {
+  if (typeof opts === 'function') { cb = opts; opts = {}; }
+  var done = cb || function () {};
+  var child = null, stopped = false;
+  function start(last) {
+    setTimeout(function () {
+      if (stopped) return;
+      try {
+        child = childProcess.execFile(file, args, opts || {}, function (err, stdout, stderr) {
+          if (!last && !stopped && diedEarly(err) && err.signal === 'SIGABRT') return start(true);
+          done(err, stdout, stderr);
+        });
+      } catch (e) {
+        done(e, '', '');
+      }
+    }, 0);
+  }
+  start(false);
+  return {
+    kill: function (signal) {
+      stopped = true;
+      if (child) child.kill(signal);
+    }
+  };
 }
 
 /*
@@ -165,6 +203,7 @@ module.exports = {
   OLD_NODE: OLD_NODE,
   withoutInherited: withoutInherited,
   launch: launch,
+  execFile: execFile,
   diedEarly: diedEarly,
   setGaps: setGaps
 };

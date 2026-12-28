@@ -269,6 +269,9 @@ body{font-family:"Space Grotesk",sans-serif !important;color:#e0e4ea !important}
 #banner .mark{display:block;width:10px;height:10px;border-radius:2px;background:#f5a000;margin-right:24px;-webkit-flex:0 0 auto;flex:0 0 auto}
 #banner b{color:#e0e4ea !important;font-size:22px;font-weight:600;white-space:nowrap;margin:0 !important}
 #banner .keys{font-family:"Space Mono",monospace;font-size:16px !important;margin-left:24px !important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* The keys that work at that moment (home.html's bannerKeys): each a small cap before what it does. */
+#bannerKeys b{font-family:"Space Grotesk",sans-serif;font-size:15px !important;height:30px;min-width:34px;line-height:30px;padding:0 8px;margin-right:8px !important;border-radius:8px}
+.light #bannerKeys b{background:#eef0f3;color:#111827 !important}
 #banner .btn{font-size:19px;background:#1c2028 !important;border:1px solid rgba(255,255,255,.08);color:#e0e4ea !important;border-radius:10px !important;
   padding:10px 18px !important;outline:3px solid transparent !important;outline-offset:4px}
 #banner .btn.focus{outline-color:#f5a000 !important}
@@ -733,6 +736,8 @@ body.no-slide #phPanel{-webkit-transition:none;transition:none}
 #shelf #preview #pvInfo{color:#e0e4ea}
 .light #shelf #preview:after{border-color:#e5e7eb}
 .arranging #shelf #preview{display:none}
+/* A radio station is heard only: its empty picture is hidden, not taken out, as its sound plays on. */
+#shelf #preview.heard:not(.full){visibility:hidden}
 /* Internet TV's guide under the Top Shelf, which names the programme in focus beside its preview, as the rows sit. */
 #guide{top:600px;background:#14171d}
 /* Below the Top Shelf in either of Glasshouse's guide layouts, whose own tops (home-iptv.css) load later. */

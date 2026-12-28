@@ -32,6 +32,8 @@ var postGuard = null;
 /** @type {typeof import('./preload') | null} */
 var preloadModule = null;
 var preloadWithIcons = null;
+/** @type {typeof import('./inputapps') | null} */
+var inputAppsModule = null;
 /** @type {typeof import('./privacy') | null} */
 var privacyModule = null;
 /** @type {typeof import('./pushedapps') | null} */
@@ -71,6 +73,7 @@ function init(ctx) {
   if (ctx.homeScreenModule !== undefined) homeScreenModule = ctx.homeScreenModule;
   if (ctx.postGuard !== undefined) postGuard = ctx.postGuard;
   if (ctx.preloadModule !== undefined) preloadModule = ctx.preloadModule;
+  if (ctx.inputAppsModule !== undefined) inputAppsModule = ctx.inputAppsModule;
   if (ctx.preloadWithIcons !== undefined) preloadWithIcons = ctx.preloadWithIcons;
   if (ctx.privacyModule !== undefined) privacyModule = ctx.privacyModule;
   if (ctx.pushedAppsModule !== undefined) pushedAppsModule = ctx.pushedAppsModule;
@@ -88,6 +91,12 @@ function init(ctx) {
   if (ctx.writeSettings !== undefined) writeSettings = ctx.writeSettings;
 }
 
+// Adds whether LG's input apps are closed while not in use, null where that is not offered.
+function withInputApps(d, cb) {
+  if (!inputAppsModule) return cb();
+  inputAppsModule.summary(function (s) { d.inputApps = s; cb(); });
+}
+
 function handleAppsAndOverlaysRoute(req, res, u, pathname) {
   if (pathname === '/api/apps' && req.method === 'GET') {
     return appsModule.getApps(function (d, snapshot) {
@@ -97,7 +106,8 @@ function handleAppsAndOverlaysRoute(req, res, u, pathname) {
       d.tileHidingOverridden = false;
       d.pushedApps = pushedAppsModule ? pushedAppsModule.status() : null;
       if (d.pushedApps && privacyModule) d.pushedApps.adblockFull = privacyModule.adBlockMode() === 'full';
-      servicesModule.getServices(function (sRes) {
+      withInputApps(d, function () {
+       servicesModule.getServices(function (sRes) {
         if (sRes && sRes.services) d.services = sRes.services;
         if (!preloadModule) return send(res, 200, JSON.stringify(d));
         preloadWithIcons(function (pRes) {
@@ -116,6 +126,7 @@ function handleAppsAndOverlaysRoute(req, res, u, pathname) {
             }, snapshot);
           }, snapshot);
         }, snapshot);
+       });
       });
     });
   }
@@ -254,15 +265,23 @@ function handleAppsAndOverlaysRoute(req, res, u, pathname) {
   if (pathname === '/api/volumeoverlay/key' && req.method === 'POST') {
     if (!fromTV(req)) return send(res, 403, JSON.stringify({ ok: false, error: 'from the TV only' }));
     return readJsonBody(req, res, function (body) {
+      if (body && body.unexpected === true) volumeOverlayModule.keyTaken();
       volumeOverlayModule.passKey(body && body.keyCode, function (r) { send(res, 200, JSON.stringify(r)); });
     });
+  }
+  // The levels for that bar's page while its window is up.
+  if (pathname === '/api/volumeoverlay/levels' && req.method === 'GET') {
+    if (!fromTV(req)) return send(res, 403, JSON.stringify({ ok: false, error: 'from the TV only' }));
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+    if (req.socket) { req.socket.setTimeout(0); req.socket.setNoDelay(true); }
+    return volumeOverlayModule.attach(res);
   }
   // Glasshouse Home's input asking for Home, as the TV starts or brings it to the front (lib/homeinput).
   if (pathname === '/api/home/from-input' && req.method === 'POST') {
     if (!fromTV(req)) return send(res, 403, JSON.stringify({ ok: false, error: 'from the TV only' }));
     if (!homeModule) return send(res, 200, JSON.stringify({ ok: false, off: true }));
-    return readJsonBody(req, res, function () {
-      homeModule.openFromInput(function (r) { send(res, 200, JSON.stringify(r)); });
+    return readJsonBody(req, res, function (body) {
+      homeModule.openFromInput(function (r) { send(res, 200, JSON.stringify(r)); }, body);
     });
   }
   // The voice card's state, for the input bar's app that draws it where the key filter cannot (webOS 4).
@@ -281,6 +300,9 @@ function handleAppsAndOverlaysRoute(req, res, u, pathname) {
   }
 
   if (pathname === '/api/services/toggle' && req.method === 'POST') {
+    if (!config.allowControl) {
+      return send(res, 403, JSON.stringify({ ok: false, error: msg('srv.controlsOff', 'controls disabled in config') }));
+    }
     return readJsonBody(req, res, function (body) {
       servicesModule.toggleService(body && body.id, !!(body && body.disabled), function (r) {
         send(res, r && r.ok ? 200 : 400, JSON.stringify(r));
@@ -336,7 +358,9 @@ function handleAppsAndOverlaysRoute(req, res, u, pathname) {
       if (pathname === '/api/ask/progress') {
         return send(res, 200, JSON.stringify({ ok: true, progress: askModule.progressFor(askToken) }));
       }
-      return send(res, 200, JSON.stringify({ ok: true, question: askModule.current(askToken) }));
+      return send(res, 200, JSON.stringify({ ok: true, question: askModule.current(askToken),
+        surfaceTone: homeModule && homeModule.surfaceTone ? homeModule.surfaceTone() : undefined,
+        transparent: homeModule && homeModule.transparentBars ? homeModule.transparentBars() : undefined }));
     }
     if (req.method !== 'POST') return send(res, 405, JSON.stringify({ ok: false, error: 'POST only' }));
     return readJsonBody(req, res, function (body) {
@@ -466,6 +490,12 @@ function handleAppsAndOverlaysRoute(req, res, u, pathname) {
       return readJsonBody(req, res, function (body) {
         send(res, 200, JSON.stringify({ ok: haCameraModule.restart(String(body.token || '')) }));
       });
+    }
+    // Asked for by Glasshouse Home, with no card yet and so no token.
+    if (pathname === '/api/hacamera/warm') {
+      if (req.method !== 'POST') return send(res, 405, JSON.stringify({ ok: false, error: 'POST only' }));
+      haCameraModule.warm();
+      return send(res, 200, JSON.stringify({ ok: true }));
     }
     if (pathname === '/api/hacamera/answer') {
       if (req.method !== 'POST') return send(res, 405, JSON.stringify({ ok: false, error: 'POST only' }));

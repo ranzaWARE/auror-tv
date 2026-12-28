@@ -161,7 +161,7 @@ console.log('Running test-screensavers.js ...');
   assert.ok(ids.indexOf('ha-display') !== -1, 'ha-display must be in catalog');
   assert.ok(ids.indexOf('auror') !== -1, 'catalog must include auror');
   assert.ok(ids.indexOf('auror-immich') !== -1, 'catalog must include auror-immich');
-  assert.strictEqual(ids.length, 23, 'catalog must have exactly 23 entries');
+  assert.strictEqual(ids.length, 24, 'catalog must have exactly 24 entries');
 
   // Each of Glasshouse's own reads cleanly from its folder
   for (var i = 0; i < all.length; i++) {
