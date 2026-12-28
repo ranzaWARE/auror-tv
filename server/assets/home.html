@@ -4628,7 +4628,8 @@ html[lang="vi"] #srcTitle,html[lang="vi"] #plMode,html[lang="vi"] #pvMode,html[l
   var SOURCE_MIN_PX = 260;
   function fitPlate() {
     var plate = $('plate'), now = $('now'), source = $('source');
-    if (plate.className === 'none') return;
+    // AUROR's view has no clock-and-source strip for the plate to share.
+    if (!now || !source || plate.className === 'none') return;
     var fits = function (cls) {
       plate.className = cls;
       return (source.className === 'none' || source.offsetWidth >= SOURCE_MIN_PX) && now.scrollWidth <= now.clientWidth;

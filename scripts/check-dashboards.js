@@ -278,7 +278,9 @@ async function visitHomePicture(browser, base, problems) {
         return 'mode ' + seen('plMode') + ', signal ' + seen('plSig') + ', fits ' + (now.scrollWidth <= now.clientWidth);
       });
     };
-    for (const [lines, want] of [[4, 'mode false, signal false, fits true'], [0, 'mode true, signal false, fits true'], [null, 'mode true, signal true, fits true']]) {
+    // AUROR's view has no top line for the plate to share: it is never squeezed.
+    const topStrip = await page.locator('#now').count();
+    for (const [lines, want] of topStrip ? [[4, 'mode false, signal false, fits true'], [0, 'mode true, signal false, fits true'], [null, 'mode true, signal true, fits true']] : []) {
       const got = await fit(lines);
       if (got !== want) problems.push('Home picture: beside ' + lines + ' lines: ' + got);
     }
@@ -3596,8 +3598,9 @@ async function visitHomeVisibility(browser, base, problems) {
       problems.push('Home visibility: dark transparent icon check failed: ' + JSON.stringify(iconBg));
     }
     // An app's own colour goes behind a logo alone that stands out from it, and nothing else.
+    // AUROR's view puts every app's icon on its own colour already.
     const plates = ['logo', 'darkred', 'white', 'opaque'].map(id => (iconBg.find(i => i.src.endsWith('id=' + id)) || {}).bg);
-    if (plates.join() !== ['rgb(229, 9, 20)', 'rgb(229, 9, 20)', 'rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'].join()) {
+    if (!auror && plates.join() !== ['rgb(229, 9, 20)', 'rgb(229, 9, 20)', 'rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'].join()) {
       problems.push('Home visibility: app colours behind icons: ' + JSON.stringify(iconBg));
     }
     layout.showAppLabels = false;
@@ -6027,6 +6030,9 @@ async function visitHomeFillIcons(browser, base, problems) {
     });
   };
   try {
+    await measure({});
+    // AUROR's apps are its banners, which fill their tiles already: the switch is not offered.
+    if (await page.locator('link[href$="auror-home.css"]').count()) return;
     for (const base of [{}, { showAppLabels: false }, { view: 'alternative' }, { view: 'alternative', showAppLabels: false }, { iconShape: 'circle' }]) {
       const name = JSON.stringify(base), off = await measure(base), on = await measure(Object.assign({ appIconFill: true }, base));
       if (!off.tiles.every(t => t.left > 0)) problems.push('Home icons: ' + name + ' fills the tile with the switch off');
@@ -6067,6 +6073,8 @@ async function visitHomePulseRests(browser, base, problems) {
       look = layout;
       await page.goto(base + '/assets/home.html');
       await page.waitForSelector('#stage.pulse .tile.app.focus');
+      // AUROR's view has its banners alone: no cards, shapes or Alternative View.
+      if (layout !== looks[0].layout && await page.locator('link[href$="auror-home.css"]').count()) continue;
       // In one step, so no heartbeat comes between.
       const seen = await page.evaluate(() => {
         const tile = document.querySelector('#stage .tile.app.focus'), card = tile.querySelector('.card');
@@ -6477,6 +6485,10 @@ async function visitHomeSearchTop(browser, base, problems) {
     return { middle: Math.abs((bar.left + bar.right) / 2 - 960) < 2, bottom: bar.bottom, clock: Math.round(c.top), clear: bar.right < c.left || bar.left > c.right || bar.bottom + 10 <= c.top };
   });
   try {
+    await page.goto(base + '/assets/home.html');
+    await page.waitForSelector('.tile');
+    // AUROR's Search is a button on its Top Shelf: Search at the top is not offered.
+    if (await page.locator('link[href$="auror-home.css"]').count()) return;
     for (const [view, clockPosition] of [['standard', 'auto'], ['standard', 'center'], ['alternative', 'center']]) {
       Object.assign(layout, { view, clockPosition });
       await page.goto(base + '/assets/home.html');
@@ -7180,7 +7192,9 @@ async function visitHomeRadioRow(browser, base, problems) {
     await page.reload();
     await page.waitForSelector('#preview.on.heard', { state: 'attached' });
     if (await page.locator('#preview').isVisible()) fail('a station heard shows an empty picture');
-    if (!await page.locator('#srcTitle').isVisible() || await page.locator('#srcTitle').textContent() !== 'Hill Radio') fail('a station heard is not named');
+    // AUROR's view names it on its Top Shelf, where Glasshouse's has its source strip.
+    if (await page.locator('#srcTitle').count() ? !await page.locator('#srcTitle').isVisible() || await page.locator('#srcTitle').textContent() !== 'Hill Radio'
+      : !(await page.locator('#shelf').innerText()).includes('Hill Radio')) fail('a station heard is not named');
     if ((await names('radio')).join() !== 'Hill Radio,IPTV Guide' || (await names('iptv')).length) fail('with stations alone the guide is not on their row');
   } catch (e) {
     fail(e.message);
@@ -7443,6 +7457,11 @@ async function visitHomeInternetTv(browser, base, problems) {
     await waitUntil(page, async () => await guideRow() === '0');
     if (await guideRow() !== '0') fail('Channel up did not turn the guide back a page');
     const checkEpisode = async () => {
+      // AUROR's view names the programme on its Top Shelf, which has no source strip for the synopsis's heading.
+      if (!await page.locator('#srcTitle').count()) {
+        if (!(await page.locator('#shelfTitle').textContent()).includes('The World This Weekend')) fail('the guide did not name its programme on the Top Shelf');
+        return;
+      }
       if (!await page.evaluate(() => {
         const heading = document.querySelector('#srcDesc strong');
         return document.getElementById('srcTitle').textContent === 'The World This Weekend' &&
@@ -7599,7 +7618,9 @@ async function visitHomeInternetTv(browser, base, problems) {
     // Guide over a full-screen channel must never start a preview or release the decoder.
     await playing();
     const bandColour = await page.evaluate(() => getComputedStyle(document.getElementById('band')).backgroundColor);
-    if (bandColour !== 'rgba(12, 18, 27, 0.72)') fail('the playback banner did not follow Appearance: ' + bandColour);
+    // AUROR's view takes no surface tone from Appearance, only its Transparency.
+    const aurorTone = await page.locator('link[href$="auror-home.css"]').count();
+    if (bandColour !== (aurorTone ? 'rgba(17, 18, 20, 0.72)' : 'rgba(12, 18, 27, 0.72)')) fail('the playback banner did not follow Appearance: ' + bandColour);
     // The menus with Black chosen on the Appearance tab.
     const onBlack = await page.evaluate(() => {
       const root = document.documentElement, had = root.classList.contains('on-black');
@@ -8423,7 +8444,9 @@ async function visitSameChannel(browser, base, problems) {
       const list = await at();
       await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461, bubbles: true })));
       if (list === before || await at() !== before) fail('Back from a list in the guide\'s menu: ' + JSON.stringify([before, list, await at()]));
-      await page.mouse.move(300, 600);
+      // AUROR's guide sits under its Top Shelf: the pointer goes over its menu, wherever that is.
+      const menuBox = await page.locator('link[href$="auror-home.css"]').count() ? await page.locator('#lmenu').boundingBox() : null;
+      await page.mouse.move(menuBox ? menuBox.x + menuBox.width / 2 : 300, menuBox ? menuBox.y + menuBox.height / 2 : 600);
       await page.waitForTimeout(50);
       await page.mouse.wheel(0, -100);
       await page.waitForTimeout(100);

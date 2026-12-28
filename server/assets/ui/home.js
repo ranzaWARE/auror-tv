@@ -717,8 +717,8 @@ function renderHome() {
     sizeSel.disabled = !homeWritable();
   }
   document.querySelectorAll('.home-show-row').forEach(row => { row.hidden = !st.supported.ok; });
-  // AUROR's tiles are its banners already: Glasshouse's app cards are not offered.
-  ['home-app-cards-row', 'home-card-fade-row'].forEach(id => { const row = q(id); if (row) row.hidden = true; });
+  // AUROR's tiles are its banners already: Glasshouse's app cards and icon fill are not offered.
+  ['home-app-cards-row', 'home-card-fade-row', 'home-icon-fill-row'].forEach(id => { const row = q(id); if (row) row.hidden = true; });
   // Alternative View's rows have no titles, so no app count beside them.
   const altView = !!st.layout && st.layout.view === 'alternative';
   HOME_SHOW.forEach(([key, id]) => {
