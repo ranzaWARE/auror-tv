@@ -92,7 +92,8 @@ body{font-family:"Space Grotesk",sans-serif !important;color:#e0e4ea !important}
 .lockup.word #brandLogo{width:auto;margin-right:0}
 .lockup.word #brandLogo img{width:auto;height:76px;margin-top:10px}
 .lockup.word #brandName{display:none}
-#brandName{font-size:84px;font-weight:500;letter-spacing:-2px;line-height:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 1.2, as overflow:hidden cuts the descenders ("y" in "Spotify") of a line of 1: they reach 0.2em under the baseline, and that line ends at 0.15em. */
+#brandName{font-size:84px;font-weight:500;letter-spacing:-2px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #brandAbout{max-width:1000px;margin-top:30px;font-size:32px;line-height:1.35;color:#c3cad4}
 #brandAbout:empty{display:none}
 #brandHint{margin-top:26px;font-size:22px;color:#99a2af}
