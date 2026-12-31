@@ -7672,6 +7672,8 @@ async function visitHomeInternetTv(browser, base, problems) {
       guideView = view;
       await page.goto(base + '/assets/home.html?mode=iptv');
       await page.waitForSelector('#stage.guiding .gr.focus', { timeout: 4000 });
+      // The station's clock runs: standing still for 3 s, it is taken as lost, and Right then does nothing.
+      await page.evaluate(() => Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { configurable: true, get: () => performance.now() / 1000, set: () => {} }));
       await key(13);
       await page.waitForSelector('#stage.playing:not(.guiding)', { timeout: 4000 });
       await playing();
